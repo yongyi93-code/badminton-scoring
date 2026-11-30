@@ -704,10 +704,17 @@ export const useApp = create<AppState>()(
       },
 
       deleteSession(id) {
+        // 整个球局删掉，里面记过账的比赛也要逐场冲账（理由见 deleteMatch）
+        const settledIds = get()
+          .matches.filter(
+            (m) => m.sessionId === id && (m.status !== 'queued' || m.endedAt != null),
+          )
+          .map((m) => m.id)
         set((s) => ({
           sessions: s.sessions.filter((x) => x.id !== id),
           matches: s.matches.filter((m) => m.sessionId !== id),
         }))
+        settledIds.forEach((mid) => void settleMatch(mid))
       },
 
       addMatch(input) {
@@ -732,7 +739,9 @@ export const useApp = create<AppState>()(
         if (!before || !after) return
         const ended = before.status !== 'done' && after.status === 'done'
         const voidFlipped = (before.voidedAt != null) !== (after.voidedAt != null)
-        if (ended || voidFlipped) void settleMatch(id)
+        // 重新打开（done -> 不是 done）：之前记过的钱要冲掉，等再打完再记
+        const reopened = before.status === 'done' && after.status !== 'done'
+        if (ended || voidFlipped || reopened) void settleMatch(id)
       },
 
       replaceMatch(match) {
@@ -744,8 +753,9 @@ export const useApp = create<AppState>()(
       deleteMatch(id) {
         const was = get().matches.find((m) => m.id === id)
         set((s) => ({ matches: s.matches.filter((m) => m.id !== id) }))
-        // 打完的比赛被删了，服务端要把它记过的钱冲掉。没打完的没记过账
-        if (was?.status === 'done') void settleMatch(id)
+        // 记过账的比赛被删了，服务端要把钱冲掉。只有排队中的从没记过账；
+        // 重新打开过的（又不是 done 了）也算记过
+        if (was && (was.status !== 'queued' || was.endedAt != null)) void settleMatch(id)
       },
 
       setAvatarSex(playerId, sex) {
