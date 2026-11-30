@@ -89,6 +89,7 @@ const fund = (uid: string, amount: number) =>
 
 beforeEach(() => {
   seq = 0
+  fake.maxRows = null
   fake.tokens = {
     'tok-alice': 'uid-alice',
     'tok-bob': 'uid-bob',
@@ -276,6 +277,19 @@ describe('wallet-settle：记多少', () => {
     })
   })
 
+  /*
+   * 线上 PostgREST 一次最多回 1000 行，多的悄悄截掉。这里把上限压到 2：
+   * 函数不翻页的话只看得到 r1、r2，r6 根本不在重放里 → 一行都不记；
+   * 翻页读全了，r6 是第六次（repeats = 5）→ +15。
+   */
+  it('一个群的比赛多过一页：翻页读全了再重放', async () => {
+    fake.maxRows = 2
+    for (let i = 1; i <= 6; i++) putMatch(match(`r${i}`))
+    expect((await settle('r6')).body).toEqual({
+      entries: [{ uid: 'uid-alice', amount: 15, ref: 'r6:p-a' }],
+    })
+  })
+
   it('友谊赛不进账', async () => {
     putMatch(match('m1', { friendly: true }))
     expect((await settle('m1')).body).toEqual({ entries: [] })
@@ -300,6 +314,32 @@ describe('wallet-settle：作废和恢复', () => {
   it('记录被删（deleted）也一样冲掉', async () => {
     putMatch(match('m1'))
     await settle('m1')
+    matchRow('m1').deleted = true
+    const r = await settle('m1')
+    expect(r.body).toEqual({ entries: [{ uid: 'uid-alice', amount: -30, ref: 'm1:p-a:void' }] })
+  })
+
+  /*
+   * 「重开」（SessionBoard 的 reopenMatch）会把 endedAt 清掉。之后再删掉
+   * 这一场，结算过的 +30 照样得冲 —— 冲账不看 endedAt。
+   */
+  it('结算后重开（endedAt 没了）再删掉：照样冲掉', async () => {
+    putMatch(match('m1'))
+    await settle('m1')
+    delete matchRow('m1').data.endedAt
+    matchRow('m1').deleted = true
+    const r = await settle('m1')
+    expect(r.body).toEqual({ entries: [{ uid: 'uid-alice', amount: -30, ref: 'm1:p-a:void' }] })
+  })
+
+  /*
+   * 结算后重开、把阿丽换成别人（swapPlayer）、再删掉：阿丽那 +30
+   * 已经不在场上的人名单里了，但账本里有 —— 得按这一场找，不按现在的阵容找。
+   */
+  it('结算后换了人再删掉：被换下去的人那一笔也冲掉', async () => {
+    putMatch(match('m1'))
+    await settle('m1')
+    matchRow('m1').data.teamA = ['p-ghost']
     matchRow('m1').deleted = true
     const r = await settle('m1')
     expect(r.body).toEqual({ entries: [{ uid: 'uid-alice', amount: -30, ref: 'm1:p-a:void' }] })

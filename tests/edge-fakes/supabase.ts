@@ -2,7 +2,7 @@
  * 够用的假 supabase client
  *
  * 只支持那几个 Edge Function 真正用到的东西：select + eq +
- * filter(data->>x) + in + maybeSingle / limit / delete、按 head 数条数、
+ * filter(列->>x) + in + order / range + maybeSingle / limit / delete、按 head 数条数、
  * insert、upsert（只认 ignoreDuplicates，也就是 on conflict do nothing）、
  * rpc（实现由用例自己摆进 fake.rpcs）、storage.remove，外加 auth.getUser。
  *
@@ -42,6 +42,11 @@ export const fake = {
    */
   undeletable: new Set<string>(),
   /**
+   * 一次 select 最多回几行 —— PostgREST 的 max-rows（Supabase 默认 1000）。
+   * 多的**悄悄截掉、不报错**。null = 不截。用来钉「函数真的翻页了」。
+   */
+  maxRows: null as number | null,
+  /**
    * 数据库函数：名字 → 它做的事（直接改 fake.db，返回 data）。
    *
    * 由用例自己摆，因为真正的规矩在 SQL 里；这里只是让函数那一侧
@@ -56,6 +61,8 @@ export function createClient(_url: string, _key: string) {
     const ins: [string, unknown[]][] = []
     const filters: [string, unknown][] = []
     let deleting = false
+    let orderCol: string | null = null
+    let span: [number, number] | null = null
     let headCount = false
     let inserting: Row[] | null = null
     let conflictCols: string[] | null = null
@@ -67,8 +74,8 @@ export function createClient(_url: string, _key: string) {
           eqs.every(([c, v]) => r[c] === v) &&
           ins.every(([c, vs]) => vs.includes(r[c])) &&
           filters.every(([path, v]) => {
-            const m = /^data->>(.+)$/.exec(path)
-            return m ? ((r.data ?? {}) as Row)[m[1]] === v : true
+            const m = /^(\w+)->>(.+)$/.exec(path)
+            return m ? ((r[m[1]] ?? {}) as Row)[m[2]] === v : true
           }),
       )
 
@@ -103,7 +110,14 @@ export function createClient(_url: string, _key: string) {
       if (inserting) return { data: runInsert(inserting), error: null }
       if (deleting) return { data: runDelete(), error: null }
       if (headCount) return { data: null, error: null, count: rows().length }
-      return { data: rows(), error: null }
+      let out = rows()
+      if (orderCol) {
+        const c = orderCol
+        out = [...out].sort((x, y) => String(x[c]).localeCompare(String(y[c])))
+      }
+      if (span) out = out.slice(span[0], span[1] + 1)
+      if (fake.maxRows !== null) out = out.slice(0, fake.maxRows)
+      return { data: out, error: null }
     }
 
     const api = {
@@ -121,6 +135,14 @@ export function createClient(_url: string, _key: string) {
       },
       filter: (path: string, _op: string, v: unknown) => {
         filters.push([path, v])
+        return api
+      },
+      order: (c: string) => {
+        orderCol = c
+        return api
+      },
+      range: (from: number, to: number) => {
+        span = [from, to]
         return api
       },
       limit: (n: number) =>

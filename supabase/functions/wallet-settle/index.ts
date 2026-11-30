@@ -246,19 +246,43 @@ async function logError(admin: Admin, uid: string, matchId: string, message: str
 /* ------------------------------------------------------------------ *
  * 这一场还算数的时候：照重放记账
  * ------------------------------------------------------------------ */
+/**
+ * 一页读多少场。
+ *
+ * PostgREST 每次最多回 max-rows 行（Supabase 默认 1000），多的**悄悄截掉、
+ * 不报错** —— 一个打了一千多场的群就会只重放其中随便一截，MMR 和
+ * 打折次数全错，记进账本的数也跟着错。所以按 id 排好一页一页读。
+ *
+ * 停在「读到空页」而不是「读到不满一页」：服务器的上限要是比这里的
+ * PAGE 还小，每一页都「不满」，按不满就停的话第一页之后就全丢了。
+ * 下一页从「已经拿到几行」接着读，所以上限是多少都不会漏。
+ */
+const PAGE = 1000
+
+async function clubMatches(admin: Admin, clubId: string): Promise<Match[]> {
+  const out: Match[] = []
+  for (;;) {
+    const { data, error } = await admin
+      .from('records')
+      .select('id, data')
+      .eq('kind', 'match')
+      .eq('club_id', clubId)
+      .eq('deleted', false)
+      .order('id')
+      .range(out.length, out.length + PAGE - 1)
+    if (error) throw new Error(`读比赛失败：${error.message}`)
+    const page = (data ?? []) as { data: Match }[]
+    if (page.length === 0) return out
+    for (const r of page) out.push(r.data)
+  }
+}
+
 async function settleLive(
   admin: Admin,
   row: MatchRow,
   have: Map<string, Ledger>,
 ): Promise<Entry[]> {
-  const { data, error } = await admin
-    .from('records')
-    .select('id, data')
-    .eq('kind', 'match')
-    .eq('club_id', row.club_id)
-    .eq('deleted', false)
-  if (error) throw new Error(`读比赛失败：${error.message}`)
-  const matches = ((data ?? []) as { data: Match }[]).map((r) => r.data)
+  const matches = await clubMatches(admin, row.club_id as string)
 
   const outcome = replayMatches(matches).outcomes.get(row.id)
   const impacts = (outcome?.impacts ?? []).filter(
@@ -329,32 +353,38 @@ Deno.serve(async (req) => {
 
     const start = await startAt(admin)
     if (start === null) return json({ entries: [] }, 200)
-    const ended = row.data?.endedAt
-    if (typeof ended !== 'number' || ended < start) return json({ entries: [] }, 200)
 
-    /* 这一场已经记过的几笔：每个上场的人三种 ref */
-    const playerIds = [...(row.data.teamA ?? []), ...(row.data.teamB ?? [])]
-    const refs = playerIds.flatMap((p) => {
-      const base = `${matchId}:${p}`
-      return [base, `${base}:void`, `${base}:unvoid`]
-    })
+    /*
+     * 这一场已经记过的几笔 —— 按 note.matchId 找，**不按现在场上是谁**。
+     *
+     * 打完的场次可以被「重开」再换人（SessionBoard 的 swapPlayer）：
+     * 按现在的 teamA / teamB 拼 ref 的话，被换下去的那个人当初记的
+     * +30 就再也找不到，作废、删除都冲不掉。每一笔 rally_match 都是
+     * 这个函数写的，note 里一定有 matchId。
+     */
     const { data: had, error: hErr } = await admin
       .from('wallet_entries')
       .select('uid, amount, ref, source')
       .eq('source', SOURCE)
-      .in('ref', refs)
+      .filter('note->>matchId', 'eq', matchId)
     if (hErr) throw new Error(`读账本失败：${hErr.message}`)
     const have = new Map<string, Ledger>()
     for (const e of (had ?? []) as Ledger[]) have.set(e.ref, e)
+    const bases = [...have.values()].filter(
+      (e) => !e.ref.endsWith(':void') && !e.ref.endsWith(':unvoid'),
+    )
 
     const gone = row.deleted || voided(row.data)
     const note = { matchId }
     const rows: Entry[] = []
     const revoided: string[] = []
 
-    for (const p of playerIds) {
-      const base = have.get(`${matchId}:${p}`)
-      if (!base) continue
+    /*
+     * 冲账和恢复只看账本里有没有那一笔，不看 endedAt / start_at：
+     * 「重开」会把 endedAt 清掉，那之后再删掉这一场，照样得冲。
+     * 开张之前的场次本来就没有那一笔，所以这里不会碰到它们。
+     */
+    for (const base of bases) {
       const v = have.get(`${base.ref}:void`)
       const u = have.get(`${base.ref}:unvoid`)
       if (gone && !v) {
@@ -379,7 +409,11 @@ Deno.serve(async (req) => {
     }
 
     const entries = await post(admin, rows, note)
-    if (!gone) entries.push(...(await settleLive(admin, row, have)))
+    /* 记新账才要看这一场是不是开张之后打完的 */
+    const ended = row.data?.endedAt
+    if (!gone && typeof ended === 'number' && ended >= start) {
+      entries.push(...(await settleLive(admin, row, have)))
+    }
 
     console.log('结算:', matchId, gone ? '（作废）' : '', JSON.stringify(entries))
     return json({ entries }, 200)
