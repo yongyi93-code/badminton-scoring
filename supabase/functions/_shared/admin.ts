@@ -12,6 +12,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import type { Match } from './coins.ts'
+import { parseStartAt } from './opening.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 
@@ -114,6 +115,17 @@ export async function callerUid(admin: Admin, req: Request): Promise<string | nu
   if (!token) return null
   const { data: who, error } = await admin.auth.getUser(token)
   return (!error && who?.user?.id) || null
+}
+
+/** 钱包从哪一刻开始算（毫秒）。null = 还没开张。存法见 opening.ts 的 parseStartAt */
+export async function startAt(admin: Admin): Promise<number | null> {
+  const { data, error } = await admin
+    .from('wallet_config')
+    .select('value')
+    .eq('key', 'start_at')
+    .maybeSingle()
+  if (error) throw new Error(`读 start_at 失败：${error.message}`)
+  return parseStartAt((data as { value?: unknown } | null)?.value)
 }
 
 /* ------------------------------------------------------------------ *

@@ -148,7 +148,7 @@ Behaviour: catalog row must be `active`. `app = 'rally'` needs `playerId` whose 
 - Test: `tests/wallet-opening.test.ts`
 
 **Interfaces:**
-- Produces: `openingBalances(players: {id: string; ownerId?: string|null}[], matchesByClub: Map<string, Match[]>, avatars: Map<string, {spent?: number}>, upTo: number): Map<string /*uid*/, { amount: number; perPlayer: Record<string, number> }>`; script `npx tsx scripts/wallet-opening.ts [--apply]` (dry run by default, prints per-account totals, needs `SUPABASE_URL` and the secret key in the shell, never in a file); `POST wallet-claim { playerId }` with JWT.
+- Produces: `openingBalances(players: {id: string; ownerId?: string|null}[], matchesByClub: Map<string, Match[]>, avatars: Map<string, {spent?: number}>, upTo: number): Map<string /*uid*/, { amount: number; perPlayer: Record<string, number> }>`; script `node scripts/wallet-opening.ts [--apply]` (dry run by default, prints per-account totals, needs `SUPABASE_URL` and the secret key in the shell, never in a file); `POST wallet-claim { playerId }` with JWT.
 
 Behaviour: per player `max(0, coins − spent)` using only matches with `endedAt < upTo`, summed per owner. Entries are `opening_balance` with `ref = "opening:<playerId>"`. `wallet-claim` (caller must now be that player's `ownerId`) writes the same entry using all matches up to now — `wallet-settle` skipped this player while unowned, so nothing is counted twice.
 

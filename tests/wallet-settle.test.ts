@@ -295,6 +295,38 @@ describe('wallet-settle：记多少', () => {
     expect((await settle('m1')).body).toEqual({ entries: [] })
     expect(entries()).toEqual([])
   })
+
+  /*
+   * 球员后来才被认领（wallet-claim）：开户那一笔已经把 upTo 之前打完的
+   * 场次算进去了。登录后的补结（startWallet）会再来结那些场次 ——
+   * 这时它已经有主了，不挡的话同一场就记两次。
+   */
+  const claimed = (pid: string, uid: string, upTo: number) => {
+    const r = fake.db.records.find((x) => x.kind === 'player' && x.id === pid) as { data: Row }
+    r.data = { ...r.data, ownerId: uid }
+    entries().push({
+      uid,
+      amount: 30,
+      source: 'opening_balance',
+      ref: `opening:${pid}`,
+      note: { playerId: pid, upTo },
+    })
+  }
+
+  it('开户余额已经算过的场次（endedAt < upTo）：这个球员不再记，别人照记', async () => {
+    putMatch(match('m1', { teamA: ['p-a', 'p-ghost'], teamB: ['p-b', 'p-x'] }))
+    claimed('p-ghost', 'uid-eve', START + 200 * MIN)
+    const r = await settle('m1')
+    expect(r.body).toEqual({ entries: [{ uid: 'uid-alice', amount: 30, ref: 'm1:p-a' }] })
+    expect(matchEntries().map((e) => e.ref)).toEqual(['m1:p-a'])
+  })
+
+  it('认领之后才打完的场次：照常记', async () => {
+    putMatch(match('m1', { teamA: ['p-ghost'], at: START + 300 * MIN }))
+    claimed('p-ghost', 'uid-eve', START + 200 * MIN)
+    const r = await settle('m1')
+    expect(r.body).toEqual({ entries: [{ uid: 'uid-eve', amount: 30, ref: 'm1:p-ghost' }] })
+  })
 })
 
 describe('wallet-settle：作废和恢复', () => {

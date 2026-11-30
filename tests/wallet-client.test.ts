@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Match } from '@/types'
 
 const settle = vi.hoisted(() => vi.fn())
+const claimOpening = vi.hoisted(() => vi.fn())
 const fetchBalance = vi.hoisted(() => vi.fn())
 const fetchMyEntries = vi.hoisted(() => vi.fn())
 const buyFromWallet = vi.hoisted(() => vi.fn())
@@ -9,6 +10,7 @@ const fetchOwnedItems = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/wallet', async (orig) => ({
   ...(await orig<typeof import('@/lib/wallet')>()),
   settleMatch: settle,
+  claimOpening,
   fetchBalance,
   fetchMyEntries,
   buyFromWallet,
@@ -126,6 +128,42 @@ describe('重新打开和删除', () => {
     settle.mockClear()
     useApp.getState().deleteSession('sx')
     expect(settle.mock.calls).toEqual([[a.id]])
+  })
+})
+
+/*
+ * 球员一被写上 ownerId，就让服务端把它原来的金币记进新主人的钱包
+ * （wallet-claim，一次性的；叫多了服务端什么都不写）。
+ */
+describe('认领球员时叫 wallet-claim', () => {
+  beforeEach(() => {
+    claimOpening.mockClear()
+    useApp.getState().resetAll()
+  })
+
+  it('建自己（claimPlayer）：叫一次，带这个球员', () => {
+    const p = useApp.getState().addPlayer('阿丽', 'F')
+    useApp.getState().claimPlayer(p.id, 'u1')
+    expect(claimOpening).toHaveBeenCalledTimes(1)
+    expect(claimOpening).toHaveBeenCalledWith(p.id)
+  })
+
+  it('换设备后给没主的「我」盖章（adoptMe）：叫一次', () => {
+    const p = useApp.getState().addPlayer('阿丽', 'F')
+    useApp.getState().setMeId(p.id)
+    useApp.getState().adoptMe('u1')
+    expect(useApp.getState().players[0].ownerId).toBe('u1')
+    expect(claimOpening).toHaveBeenCalledTimes(1)
+    expect(claimOpening).toHaveBeenCalledWith(p.id)
+  })
+
+  it('adoptMe 认出已经有主的我、或者没登录：不叫', () => {
+    const p = useApp.getState().addPlayer('阿丽', 'F')
+    useApp.getState().setMeId(p.id)
+    useApp.getState().adoptMe(null)
+    useApp.setState({ players: [{ ...p, ownerId: 'u1' }] })
+    useApp.getState().adoptMe('u1')
+    expect(claimOpening).not.toHaveBeenCalled()
   })
 })
 

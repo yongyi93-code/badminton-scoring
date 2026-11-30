@@ -56,6 +56,30 @@ export async function settleMatch(matchId: string): Promise<void> {
 }
 
 /**
+ * 一个球员刚写上 ownerId：让服务端把它原来的金币记进新主人的钱包
+ * （wallet-claim，开户余额那一笔）。和 settleMatch 一样发了就不管、
+ * 出错只进 errorlog。服务端是一次性的，叫多了只是什么都不写。
+ */
+export async function claimOpening(playerId: string): Promise<void> {
+  try {
+    const supabase = await cloud()
+    if (!supabase) return
+    const { data } = await supabase.auth.getSession()
+    if (!data.session) return
+    /* 服务端看的是云端那一份球员的 ownerId，所以先把这次盖章推上去 */
+    const { flushNow } = await import('@/lib/sync')
+    await flushNow()
+    const res = await supabase.functions.invoke('wallet-claim', { body: { playerId } })
+    if (res.error) throw res.error
+    onSettled?.()
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e))
+    const { report } = await import('@/lib/errorlog')
+    void report(`wallet-claim: ${err.message}`, err.stack ?? '')
+  }
+}
+
+/**
  * 哪些比赛该补结：我的球员打的、分出了胜负、不早于 startAt、
  * 而且账本里还没有 `<matchId>:<playerId>` 那一笔的。
  *

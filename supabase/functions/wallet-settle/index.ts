@@ -44,9 +44,11 @@
  *   这一场在 start_at 之前打完        已经算进开户余额（opening_balance）里
  *   太快、友谊赛、没分出胜负、打折到 0  重放算出来本来就是 0
  *   球员没有 ownerId                  没有账号可记
+ *   球员的开户余额已经算过这一场      后来才认领的（wallet-claim），见 coveredByOpening
  * ------------------------------------------------------------------ */
 
 import { replayMatches, voided, type Match } from '../_shared/coins.ts'
+import { OPENING_SOURCE, openingRef } from '../_shared/opening.ts'
 import {
   callerUid,
   clubMatches,
@@ -54,6 +56,7 @@ import {
   getAdmin,
   json,
   logError,
+  startAt,
   CORS,
   type Admin,
 } from '../_shared/admin.ts'
@@ -63,28 +66,6 @@ type Ledger = Entry & { source: string }
 type MatchRow = { id: string; club_id: string | null; deleted: boolean; data: Match }
 
 const SOURCE = 'rally_match'
-
-/**
- * 钱包从哪一刻开始算（毫秒）。null = 还没开张。
- *
- * 存的是 JSON：数字就是毫秒（和 endedAt 同一个刻度）；
- * 也认 ISO 字符串，部署时手填一个日期比算毫秒数顺手。
- */
-async function startAt(admin: Admin): Promise<number | null> {
-  const { data, error } = await admin
-    .from('wallet_config')
-    .select('value')
-    .eq('key', 'start_at')
-    .maybeSingle()
-  if (error) throw new Error(`读 start_at 失败：${error.message}`)
-  const v = (data as { value?: unknown } | null)?.value
-  if (typeof v === 'number' && Number.isFinite(v)) return v
-  if (typeof v === 'string') {
-    const t = Date.parse(v)
-    if (Number.isFinite(t)) return t
-  }
-  return null
-}
 
 /* ------------------------------------------------------------------ *
  * 两种写法：进钱是普通 insert，出钱走 wallet_debit
@@ -139,6 +120,34 @@ async function post(admin: Admin, rows: Entry[], note: Record<string, unknown>) 
   return out
 }
 
+/**
+ * 哪几个球员的这一场已经算进开户余额了。
+ *
+ * 开户那一笔（opening:<playerId>，见 _shared/opening.ts）的 note.upTo 之前
+ * 打完的场次都在那一笔里。上线脚本的 upTo 就是 start_at，本来就挡在外面；
+ * 要挡的是 wallet-claim 那种 —— 后来才认领、upTo = 认领那一刻：认领之前
+ * 打完、但还没结过的场次（登录后的补结会来结它们），不挡就记两次。
+ */
+async function coveredByOpening(
+  admin: Admin,
+  playerIds: string[],
+  endedAt: number,
+): Promise<Set<string>> {
+  if (playerIds.length === 0) return new Set()
+  const { data, error } = await admin
+    .from('wallet_entries')
+    .select('ref, note')
+    .eq('source', OPENING_SOURCE)
+    .in('ref', playerIds.map(openingRef))
+  if (error) throw new Error(`读开户余额失败：${error.message}`)
+  const out = new Set<string>()
+  for (const e of (data ?? []) as { note?: { playerId?: unknown; upTo?: unknown } | null }[]) {
+    const { playerId, upTo } = e.note ?? {}
+    if (typeof playerId === 'string' && typeof upTo === 'number' && endedAt < upTo) out.add(playerId)
+  }
+  return out
+}
+
 /* ------------------------------------------------------------------ *
  * 这一场还算数的时候：照重放记账
  * ------------------------------------------------------------------ */
@@ -167,10 +176,14 @@ async function settleLive(
     if (typeof p.data?.ownerId === 'string' && p.data.ownerId) owner.set(p.id, p.data.ownerId)
   }
 
+  const covered = await coveredByOpening(admin, [...owner.keys()], row.data.endedAt ?? 0)
+
   const rows: Entry[] = []
   for (const i of impacts) {
     const uid = owner.get(i.playerId)
-    if (uid) rows.push({ uid, amount: i.coins, ref: `${row.id}:${i.playerId}` })
+    if (uid && !covered.has(i.playerId)) {
+      rows.push({ uid, amount: i.coins, ref: `${row.id}:${i.playerId}` })
+    }
   }
   return post(admin, rows, { matchId: row.id })
 }

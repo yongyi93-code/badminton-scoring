@@ -14,7 +14,7 @@ import {
   type Progress,
 } from '@/lib/avatar'
 import { stateOf } from '@/lib/region'
-import { settleMatch } from '@/lib/wallet'
+import { claimOpening, settleMatch } from '@/lib/wallet'
 import {
   DEFAULT_RULES,
   type EndCondition,
@@ -434,9 +434,13 @@ export const useApp = create<AppState>()(
           ),
           meId: playerId,
         }))
+        // 推上去之后让服务端把这个球员原来的金币记进钱包（开户余额）
+        void claimOpening(playerId)
       },
 
       adoptMe(ownerId) {
+        /* 这一次盖了章的那个球员 —— set 完了再叫 wallet-claim */
+        let stamped: string | null = null
         set((st) => {
           // 云端有一个人挂着这个账号 —— 那就是我，不管这台设备原来指着谁
           const mine = ownerId
@@ -457,6 +461,7 @@ export const useApp = create<AppState>()(
            * 这没法完全避免 —— 但比每换一次设备就多出一个自己好得多。
            */
           if (ownerId && current && !current.ownerId) {
+            stamped = current.id
             return {
               players: st.players.map((p) =>
                 p.id === current.id ? { ...p, ownerId } : p,
@@ -465,6 +470,7 @@ export const useApp = create<AppState>()(
           }
           return {}
         })
+        if (stamped) void claimOpening(stamped)
       },
 
       addPlayer(name, gender) {
