@@ -321,6 +321,65 @@ describe('033-wallet.sql', () => {
   })
 
   /*
+   * office_earn：办公室进账的每月封顶必须在锁里算。
+   *
+   * 「先数本月进了多少、再写」要是分两次调用，办公室同时报两次就会
+   * 各读一次旧的数、一起付过 3000。所以和花钱同一把锁，一个函数里
+   * 数完、写完。月初是哪一刻由 office-earn 按马来西亚时间算好传进来。
+   */
+  it('office_earn：同一把锁 → 数本月办公室进账 → 记过的跳过 → 放不下算 capped；只有 service_role 能跑', () => {
+    const m = sql.match(
+      /create or replace function public\.office_earn\(([\s\S]*?)\)\s*returns (\w+)[\s\S]*?\$\$([\s\S]*?)\$\$/i,
+    )
+    expect(m, 'office_earn 不在').not.toBeNull()
+    const params = m![1].replace(/\s+/g, ' ').trim().toLowerCase()
+    expect(params).toBe(
+      'p_uid uuid, p_office text, p_events jsonb, p_amounts jsonb, p_cap integer, p_month_start timestamptz',
+    )
+    expect(m![2].toLowerCase()).toBe('jsonb')
+    const fn = m![3].replace(/\s+/g, ' ').toLowerCase()
+
+    const head = statements.find((s) =>
+      s.startsWith('create or replace function public.office_earn'),
+    )!
+    expect(head).toContain('security definer')
+    expect(head).toMatch(/set search_path = (public|'')/)
+
+    const at = (re: RegExp) => fn.search(re)
+    const iLock = at(/pg_advisory_xact_lock\(hashtext\(p_uid::text\)\)/)
+    const iSum = at(/sum\(amount\)/)
+    const iLoop = at(/jsonb_array_elements\(p_events\)/)
+    const iDup = at(/from public\.wallet_entries where source = v_source and ref = v_ref/)
+    const iCap = at(/used \+ amt > p_cap/)
+    const iIns = at(/insert into public\.wallet_entries/)
+    expect(iLock).toBeGreaterThanOrEqual(0)
+    expect(iLock).toBeLessThan(iSum)
+    expect(iSum).toBeLessThan(iLoop)
+    expect(iLoop).toBeLessThan(iDup)
+    expect(iDup).toBeLessThan(iCap)
+    expect(iCap).toBeLessThan(iIns)
+    expect(at(/return /)).toBeGreaterThan(iLock)
+    // 本月 = 这个人、三种办公室来源、created_at 从月初起
+    expect(fn).toMatch(/where uid = p_uid and source in \('office_sale', 'office_convert', 'office_commission'\) and created_at >= p_month_start/)
+    // 只认三种 kind；金额不是正数就跳过
+    expect(fn).toMatch(/kind not in \('sale', 'convert', 'commission'\)/)
+    expect(fn).toMatch(/amt is null or amt <= 0/)
+    expect(fn).toContain("v_ref := p_office || ':' || row_id || ':' || kind")
+    expect(fn).toContain('on conflict (source, ref) do nothing')
+    expect(fn).toMatch(/jsonb_build_object\('credited', credited, 'capped', capped\)/)
+
+    const sig = 'public.office_earn(uuid, text, jsonb, jsonb, integer, timestamptz)'
+    expect(statements).toContain(`revoke all on function ${sig} from public`)
+    expect(statements).toContain(`revoke all on function ${sig} from anon, authenticated`)
+    expect(statements).toContain(`grant execute on function ${sig} to service_role`)
+    for (const s of statements.filter(
+      (x) => x.startsWith('grant execute') && x.includes('office_earn'),
+    )) {
+      expect(s).toMatch(/ to service_role$/)
+    }
+  })
+
+  /*
    * wallet-settle 要往 errors 写「恢复之后又作废」。015 只给了
    * service_role select；这里补 insert，而且 errors 不在（没跑过 015）
    * 也不能让整个文件跑不下去。

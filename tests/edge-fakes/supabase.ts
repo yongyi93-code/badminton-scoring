@@ -3,7 +3,7 @@
  *
  * 只支持那几个 Edge Function 真正用到的东西：select + eq +
  * filter(列->>x) + in + order / range + maybeSingle / limit / delete、按 head 数条数、
- * insert、update、upsert（只认 ignoreDuplicates，也就是 on conflict do nothing）、
+ * insert、update、upsert（ignoreDuplicates = on conflict do nothing；不带就是整行换掉）、
  * rpc（实现由用例自己摆进 fake.rpcs）、storage.remove，外加 auth.getUser。
  *
  * 做成假的而不是连真库，是因为这些测试要钉的是**函数自己的判断**
@@ -172,10 +172,21 @@ export function createClient(_url: string, _key: string) {
         return api
       },
       upsert: (input: Row | Row[], opts?: { onConflict?: string; ignoreDuplicates?: boolean }) => {
-        if (!opts?.ignoreDuplicates) throw new Error('假 client 只支持 ignoreDuplicates 的 upsert')
-        inserting = Array.isArray(input) ? input : [input]
-        conflictCols = (opts.onConflict ?? '').split(',').map((c) => c.trim())
-        return api
+        const list = Array.isArray(input) ? input : [input]
+        const cols = (opts?.onConflict ?? '').split(',').map((c) => c.trim())
+        if (opts?.ignoreDuplicates) {
+          inserting = list
+          conflictCols = cols
+          return api
+        }
+        /* 不带 ignoreDuplicates：撞上的那一行整个换成新的（on conflict do update） */
+        const table_ = (fake.db[table] ??= [])
+        for (const r of list) {
+          const i = table_.findIndex((x) => cols.every((c) => x[c] === r[c]))
+          if (i >= 0) table_[i] = { ...table_[i], ...r }
+          else table_.push({ ...r })
+        }
+        return { then: (res: (x: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(res) }
       },
       then: (res: (x: unknown) => unknown) => Promise.resolve(settle()).then(res),
     }

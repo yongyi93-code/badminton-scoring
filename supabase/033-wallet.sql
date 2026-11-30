@@ -24,7 +24,7 @@
 -- 来源 source 是白名单（check），ref 是这一笔的「身份证」：
 --   rally_match        <matchId>:<playerId>，作废是 …:void，恢复是 …:unvoid
 --   opening_balance    opening:<playerId>
---   office_sale / office_convert / office_commission   办公室那边的事件
+--   office_sale / office_convert / office_commission   <officeId>:<rowId>:<kind>（由 office_earn 写，见第十一节）
 --   spend_shop         买东西（由 wallet_buy 写，见第十节；wallet_spend 也写它）
 -- unique (source, ref) 让同一笔重放时撞唯一键，而不是记两遍。
 --
@@ -424,3 +424,96 @@ $$;
 revoke all on function public.wallet_buy(uuid, text, text, integer, text) from public;
 revoke all on function public.wallet_buy(uuid, text, text, integer, text) from anon, authenticated;
 grant execute on function public.wallet_buy(uuid, text, text, integer, text) to service_role;
+
+-- -------------------------------------------------------------------
+-- 十一、办公室进账：每月封顶在锁里算
+--
+-- office-earn 把办公室报上来的事件（已经挑掉认不出的）一次交进来。
+-- 「先数本月进了多少、再写」要是分两次调用，办公室同时报两次就会
+-- 各读一次旧的数、一起付过封顶。所以一个函数做完：
+--
+--   锁（和花钱、被扣、买东西同一把）
+--   → 这个人本月办公室进账一共多少（created_at >= p_month_start）
+--   → 一件一件看：记过的跳过；放得下就写一行；放不下算 capped、不写
+--
+-- 放不下的不写行：办公室每次都把全部的行报上来，下个月再报时就能付。
+-- 放不下的那件不挡后面的：300 的放不下，后面 150 的可能还放得下。
+--
+-- 月初（马来西亚时间）由 office-earn 算好传进来；金额（p_amounts，
+-- { sale, convert, commission }）和封顶也是它从 wallet_config 读好的。
+-- ref = <officeId>:<rowId>:<kind>，source = office_<kind>。
+-- 返回 { credited, capped }，都是金币数。
+-- -------------------------------------------------------------------
+create or replace function public.office_earn(
+  p_uid uuid,
+  p_office text,
+  p_events jsonb,
+  p_amounts jsonb,
+  p_cap integer,
+  p_month_start timestamptz
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  used bigint;
+  ev jsonb;
+  kind text;
+  row_id text;
+  amt integer;
+  v_source text;
+  v_ref text;
+  n integer;
+  credited integer := 0;
+  capped integer := 0;
+begin
+  -- 同一个人的花钱、被扣、买东西、办公室进账排成一队
+  perform pg_advisory_xact_lock(hashtext(p_uid::text));
+
+  select coalesce(sum(amount), 0) into used
+  from public.wallet_entries
+  where uid = p_uid and source in ('office_sale', 'office_convert', 'office_commission') and created_at >= p_month_start;
+
+  for ev in select value from jsonb_array_elements(p_events) loop
+    kind := ev->>'kind';
+    row_id := ev->>'rowId';
+    if kind is null or kind not in ('sale', 'convert', 'commission') then continue; end if;
+    if row_id is null or row_id = '' then continue; end if;
+    amt := (p_amounts->>kind)::integer;
+    if amt is null or amt <= 0 then continue; end if;
+
+    v_source := 'office_' || kind;
+    v_ref := p_office || ':' || row_id || ':' || kind;
+
+    -- 记过了（以前报过，或者这一次里报了两遍）：不再付，也不算 capped
+    if exists (
+      select 1 from public.wallet_entries where source = v_source and ref = v_ref
+    ) then
+      continue;
+    end if;
+
+    if used + amt > p_cap then
+      capped := capped + amt;
+      continue;
+    end if;
+
+    insert into public.wallet_entries (uid, amount, source, ref, note)
+    values (p_uid, amt, v_source, v_ref, jsonb_build_object('office', p_office, 'rowId', row_id))
+    on conflict (source, ref) do nothing;
+
+    get diagnostics n = row_count;
+    if n > 0 then
+      used := used + amt;
+      credited := credited + amt;
+    end if;
+  end loop;
+
+  return jsonb_build_object('credited', credited, 'capped', capped);
+end;
+$$;
+
+revoke all on function public.office_earn(uuid, text, jsonb, jsonb, integer, timestamptz) from public;
+revoke all on function public.office_earn(uuid, text, jsonb, jsonb, integer, timestamptz) from anon, authenticated;
+grant execute on function public.office_earn(uuid, text, jsonb, jsonb, integer, timestamptz) to service_role;

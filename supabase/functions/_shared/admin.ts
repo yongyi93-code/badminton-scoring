@@ -13,6 +13,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import type { Match } from './coins.ts'
 import { parseStartAt } from './opening.ts'
+import { hashKey } from './office.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 
@@ -96,11 +97,12 @@ export type Admin = Awaited<ReturnType<typeof getAdmin>>
 
 /* ------------------------------------------------------------------ *
  * CORS（和 delete-me 同一个理由：这些函数自己验身份，预检落到它们头上）
+ * x-office-key 和 GET 是办公室那三个函数用的
  * ------------------------------------------------------------------ */
 export const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-office-key',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 }
 
 export const json = (body: unknown, status: number) =>
@@ -115,6 +117,39 @@ export async function callerUid(admin: Admin, req: Request): Promise<string | nu
   if (!token) return null
   const { data: who, error } = await admin.auth.getUser(token)
   return (!error && who?.user?.id) || null
+}
+
+/**
+ * x-office-key → 这间办公室和它的主人。认不出（没带、不对）返回 null。
+ *
+ * 按 sha256 去 offices.key_hash 里找：库里没有钥匙本身，比较的也只是哈希。
+ * 钥匙不进日志、不进错误信息。
+ */
+export async function officeOf(
+  admin: Admin,
+  req: Request,
+): Promise<{ officeId: string; uid: string } | null> {
+  const key = req.headers.get('x-office-key')
+  if (!key) return null
+  const { data, error } = await admin
+    .from('offices')
+    .select('id, owner_uid')
+    .eq('key_hash', await hashKey(key))
+    .maybeSingle()
+  if (error) throw new Error(`查办公室失败：${error.message}`)
+  const row = data as { id?: string; owner_uid?: string } | null
+  return row?.id && row.owner_uid ? { officeId: row.id, uid: row.owner_uid } : null
+}
+
+/** 账上余额（wallet_balances 视图）。没有行就是 0 */
+export async function balanceOf(admin: Admin, uid: string): Promise<number> {
+  const { data, error } = await admin
+    .from('wallet_balances')
+    .select('balance')
+    .eq('uid', uid)
+    .maybeSingle()
+  if (error) throw new Error(`读余额失败：${error.message}`)
+  return Number((data as { balance?: number } | null)?.balance ?? 0)
 }
 
 /** 钱包从哪一刻开始算（毫秒）。null = 还没开张。存法见 opening.ts 的 parseStartAt */
