@@ -1,0 +1,209 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+
+/*
+ * supabase/033-wallet.sql 的静态检查。
+ *
+ * 真正的门（谁写得进账本）在 SQL 里，而这份 SQL 还没在任何项目上跑过，
+ * 所以这里只读文本：把注释剥掉，再逐条语句看。钉的是几件「悄悄错了
+ * 就等于钱能被客户端自己印出来」的事：
+ *
+ *   · 六张表都开了 RLS
+ *   · 账本 / 已买 / 办公室布局：只有「看自己那几行」的 select 策略，
+ *     没有任何 insert / update / delete / all 策略
+ *   · offices（有 key_hash）和 wallet_config 对客户端完全没有策略；
+ *     shop_catalog 只许读
+ *   · 客户端角色连表级的写权限也收掉（不只靠 RLS）
+ *   · wallet_spend 只有 service_role 能执行
+ *   · 文件能重复跑
+ */
+
+const raw = readFileSync('supabase/033-wallet.sql', 'utf8')
+
+// 去掉 /* */ 和 -- 注释，免得注释里的字样骗过断言
+const sql = raw
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/--[^\n]*/g, '')
+  .replace(/[ \t]+/g, ' ')
+
+// 按分号切；$$ 函数体里的分号会切碎，所以先把 $$…$$ 整块换成占位
+const bodies: string[] = []
+const flat = sql.replace(/\$\$[\s\S]*?\$\$/g, (m) => {
+  bodies.push(m)
+  return '$$BODY$$'
+})
+const statements = flat
+  .split(';')
+  .map((s) => s.replace(/\s+/g, ' ').trim().toLowerCase())
+  .filter(Boolean)
+
+const TABLES = [
+  'wallet_entries',
+  'shop_catalog',
+  'owned_items',
+  'offices',
+  'office_layouts',
+  'wallet_config',
+]
+
+const policies = statements
+  .filter((s) => s.startsWith('create policy'))
+  .map((s) => {
+    const m = s.match(/^create policy "?([\w ]+?)"? on (?:public\.)?(\w+) (.*)$/)
+    expect(m, s).not.toBeNull()
+    return { name: m![1], table: m![2], rest: m![3] }
+  })
+const policiesOn = (t: string) => policies.filter((p) => p.table === t)
+
+describe('033-wallet.sql', () => {
+  it('六张表都建了，且都开了 RLS', () => {
+    for (const t of TABLES) {
+      expect(statements, t).toContain(
+        `alter table public.${t} enable row level security`,
+      )
+      expect(
+        statements.some((s) =>
+          new RegExp(`^create table if not exists public\\.${t} \\(`).test(s),
+        ),
+        t,
+      ).toBe(true)
+    }
+  })
+
+  it('没有任何一条策略是 insert / update / delete / all', () => {
+    for (const p of policies) {
+      expect(p.rest, `${p.table}/${p.name}`).toMatch(/^for select /)
+    }
+  })
+
+  it('账本、已买、办公室布局：只有 select，且只看自己那行', () => {
+    for (const t of ['wallet_entries', 'owned_items', 'office_layouts']) {
+      const ps = policiesOn(t)
+      expect(ps, t).toHaveLength(1)
+      expect(ps[0].rest, t).toMatch(/^for select to authenticated using \( ?uid = \(?select auth\.uid\(\)\)? ?\)$|^for select to authenticated using \( ?uid = auth\.uid\(\) ?\)$/)
+    }
+  })
+
+  it('offices 和 wallet_config 对客户端没有任何策略；商品表只许读', () => {
+    expect(policiesOn('offices')).toHaveLength(0)
+    expect(policiesOn('wallet_config')).toHaveLength(0)
+    const cat = policiesOn('shop_catalog')
+    expect(cat.length).toBeLessThanOrEqual(1)
+    for (const p of cat) expect(p.rest).toMatch(/^for select /)
+  })
+
+  it('客户端角色在这些表上没有写权限（表级也收掉）', () => {
+    for (const t of TABLES) {
+      const revoked = statements.some(
+        (s) =>
+          s.startsWith(`revoke `) &&
+          s.includes(`on public.${t} from`) &&
+          s.includes('anon') &&
+          s.includes('authenticated') &&
+          /insert|all/.test(s) &&
+          /update|all/.test(s) &&
+          /delete|all/.test(s),
+      )
+      expect(revoked, t).toBe(true)
+    }
+    // 不能有任何 grant 把写权限给 anon / authenticated
+    for (const s of statements.filter((x) => x.startsWith('grant '))) {
+      if (/ to (.*)(anon|authenticated)/.test(s)) {
+        expect(s, s).not.toMatch(/insert|update|delete|\ball\b|truncate/)
+      }
+    }
+  })
+
+  it('wallet_balances 是 security_invoker 视图，按 uid 汇总', () => {
+    const v = statements.find((s) =>
+      s.startsWith('create or replace view public.wallet_balances'),
+    )
+    expect(v).toBeDefined()
+    expect(v).toContain('security_invoker = true')
+    expect(v).toMatch(/sum\(amount\)/)
+    expect(v).toMatch(/group by uid/)
+  })
+
+  it('账本约束：来源白名单、(source, ref) 唯一、级联删除', () => {
+    const t = statements.find((s) =>
+      s.startsWith('create table if not exists public.wallet_entries'),
+    )!
+    for (const src of [
+      'opening_balance',
+      'rally_match',
+      'office_sale',
+      'office_convert',
+      'office_commission',
+      'spend_shop',
+    ]) {
+      expect(t, src).toContain(`'${src}'`)
+    }
+    expect(t).toContain('unique (source, ref)')
+    expect(t).toContain('references auth.users on delete cascade')
+    const owned = statements.find((s) =>
+      s.startsWith('create table if not exists public.owned_items'),
+    )!
+    expect(owned).toContain('unique nulls not distinct (uid, item_id, player_id)')
+  })
+
+  it('wallet_config 种了五个键，start_at 是 null', () => {
+    const seed = statements.find((s) =>
+      s.startsWith('insert into public.wallet_config'),
+    )!
+    expect(seed).toBeDefined()
+    expect(seed).toContain("'start_at', 'null'::jsonb")
+    expect(seed).toContain("'office_sale', '300'::jsonb")
+    expect(seed).toContain("'office_convert', '150'::jsonb")
+    expect(seed).toContain("'office_commission', '300'::jsonb")
+    expect(seed).toContain("'office_monthly_cap', '3000'::jsonb")
+    // 重跑不能把部署时填的 start_at 盖回 null
+    expect(seed).toMatch(/on conflict \(key\) do nothing$/)
+  })
+
+  it('wallet_spend：security definer、加锁、查余额、只有 service_role 能跑', () => {
+    const fn = bodies.join('\n').toLowerCase()
+    expect(fn).toContain('pg_advisory_xact_lock(hashtext(p_uid::text))')
+    expect(fn).toMatch(/balance|sum\(amount\)/)
+    expect(fn).toContain("'spend_shop'")
+
+    const head = statements.find((s) =>
+      s.startsWith('create or replace function public.wallet_spend'),
+    )!
+    expect(head).toContain('returns boolean')
+    expect(head).toContain('security definer')
+    expect(head).toMatch(/set search_path = (public|'')/)
+
+    const sig = 'public.wallet_spend(uuid, integer, text, jsonb)'
+    expect(statements).toContain(`revoke all on function ${sig} from public`)
+    expect(statements).toContain(
+      `revoke all on function ${sig} from anon, authenticated`,
+    )
+    expect(statements).toContain(
+      `grant execute on function ${sig} to service_role`,
+    )
+    // 除了 service_role 没人被 grant 过它
+    for (const s of statements.filter(
+      (x) => x.startsWith('grant execute') && x.includes('wallet_spend'),
+    )) {
+      expect(s).toMatch(/ to service_role$/)
+    }
+  })
+
+  it('可以重复跑：建表 if not exists，函数 create or replace，策略先 drop', () => {
+    for (const s of statements) {
+      if (s.startsWith('create table')) expect(s).toContain('if not exists')
+      if (s.startsWith('create view') || s.startsWith('create function'))
+        throw new Error(`not re-runnable: ${s}`)
+      if (s.startsWith('create index')) expect(s).toContain('if not exists')
+    }
+    for (const p of policies) {
+      expect(statements, p.name).toContain(
+        `drop policy if exists "${p.name}" on public.${p.table}`,
+      )
+    }
+  })
+
+  it('开头写明还没在任何项目上跑过', () => {
+    expect(raw.slice(0, 1500)).toMatch(/还没|没有.*跑过|NOT been run/)
+  })
+})
