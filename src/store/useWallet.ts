@@ -53,6 +53,27 @@ export function useCoinBalance(ownerId: string | null | undefined, local: number
 }
 
 /**
+ * 买东西走哪条路。
+ *
+ *   wallet    我自己的号，钱包也读到了：走服务端扣钱包
+ *   local     球员没绑账号（代建的球友）：还是本地那一套
+ *   offline   我自己的号，但钱包还没读到（离线、刚启动、网不好）：不买
+ *   not-mine  绑的是别人的账号：不能替他买
+ *
+ * 绑了账号的球员**绝不**走本地：本地买只加 spent、不碰钱包，
+ * 钱包读不到的那一会儿就成了第二个花不完的钱包；买下的东西又会
+ * 同步上去，服务端把它当成「已经有了」。
+ */
+export type BuyRoute = 'wallet' | 'local' | 'offline' | 'not-mine'
+
+export function buyRoute(ownerId: string | null | undefined): BuyRoute {
+  if (!ownerId) return 'local'
+  const { uid, balance } = walletStore.getState()
+  if (uid && ownerId !== uid) return 'not-mine'
+  return uid && balance !== null ? 'wallet' : 'offline'
+}
+
+/**
  * 从钱包买一件给这个球员。
  *
  * 买到了：放进衣柜、直接穿上（和以前本地买一样省一步），本地的 spent

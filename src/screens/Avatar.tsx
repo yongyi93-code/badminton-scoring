@@ -1,7 +1,7 @@
 import { lang, pick, useT } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { avatarOf, playerMap, useApp } from '@/store/useApp'
-import { buyWithWallet, useCoinBalance, walletStore } from '@/store/useWallet'
+import { buyRoute, buyWithWallet, useCoinBalance, walletStore } from '@/store/useWallet'
 import { useNav } from '@/store/useNav'
 import {
   Body,
@@ -190,13 +190,14 @@ export function Avatar({ playerId }: { playerId: string }) {
   const cannot = () => say(t('买不了，看看下面的提示', 'Cannot buy that yet — see the note below'))
 
   /*
-   * 自己的号、钱包也读到了：走服务端（wallet-buy），钱从钱包扣。
-   * 否则（没登录、离线、替没账号的球友买）还是本地那一套 ——
-   * 和金币那一格显示哪个数是同一个判断（useCoinBalance）。
+   * 走哪条路见 buyRoute：自己的号走钱包；没绑账号的球友走本地；
+   * 绑了账号却读不到钱包、或者是别人的号，一律不买。
    */
   const tryBuy = async (item: ShopItem) => {
-    const w = walletStore.getState()
-    if (!(w.uid && player.ownerId === w.uid && w.balance !== null)) {
+    const route = buyRoute(player.ownerId)
+    if (route === 'offline') return say(pick('钱包还没连上，连上网再买', 'Wallet not connected yet — try again when online'))
+    if (route === 'not-mine') return say(pick('这是别人的账号，不能替他买', "This is someone else's account — you can't buy for them"))
+    if (route === 'local') {
       if (buyItem(playerId, item.id, progress)) bought(item)
       else cannot()
       return

@@ -17,7 +17,7 @@ vi.mock('@/lib/wallet', async (orig) => ({
 
 import { unsettledMatchIds } from '@/lib/wallet'
 import { useApp } from '@/store/useApp'
-import { buyWithWallet, startWallet, stopWallet, walletStore } from '@/store/useWallet'
+import { buyRoute, buyWithWallet, startWallet, stopWallet, walletStore } from '@/store/useWallet'
 
 const match = (patch: Partial<Match> = {}): Match => ({
   id: 'm1',
@@ -252,5 +252,39 @@ describe('商店：从钱包买', () => {
     await buyWithWallet(id, 'jersey')
     expect(avatarOf(id).owned).toContain('jersey')
     expect(avatarOf(id).spent).toBe(0)
+  })
+})
+
+/*
+ * 绑了账号的球员绝不走本地买：本地买不碰钱包，钱包读不到的那一会儿
+ * 就成了第二个花不完的钱包。
+ */
+describe('商店：走哪条路买', () => {
+  beforeEach(() => stopWallet())
+
+  it('自己的号、钱包读到了：走钱包', () => {
+    walletStore.setState({ uid: 'u1', balance: 100 })
+    expect(buyRoute('u1')).toBe('wallet')
+  })
+
+  it('自己的号、钱包还没读到（离线 / 刚启动）：不买，也不走本地', () => {
+    walletStore.setState({ uid: 'u1', balance: null })
+    expect(buyRoute('u1')).toBe('offline')
+  })
+
+  it('没登录时绑了账号的球员：也不走本地', () => {
+    expect(buyRoute('u1')).toBe('offline')
+  })
+
+  it('别人账号的球员：不能替他买', () => {
+    walletStore.setState({ uid: 'u1', balance: 100 })
+    expect(buyRoute('u2')).toBe('not-mine')
+  })
+
+  it('没绑账号的球员：照旧本地买', () => {
+    expect(buyRoute(null)).toBe('local')
+    expect(buyRoute(undefined)).toBe('local')
+    walletStore.setState({ uid: 'u1', balance: 100 })
+    expect(buyRoute(null)).toBe('local')
   })
 })
