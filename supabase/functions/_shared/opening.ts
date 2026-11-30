@@ -22,7 +22,7 @@
  * vitest 三边都要载它。
  * ------------------------------------------------------------------ */
 
-import { balanceOf, replayMatches, type Match } from './coins.ts'
+import { balanceOf, decidedMatches, replayMatches, type Match } from './coins.ts'
 
 export const OPENING_SOURCE = 'opening_balance'
 
@@ -61,8 +61,13 @@ const before = (m: Match, upTo: number) => (m.endedAt ?? m.startedAt ?? 0) < upT
  * endedAt 虽然早于 upTo，但认领根本没看见，得照常记。
  */
 export const countedMatchIds = (matches: Match[], playerId: string, upTo: number): string[] =>
-  matches
-    .filter((m) => before(m, upTo) && (m.teamA.includes(playerId) || m.teamB.includes(playerId)))
+  /*
+   * 和 replayMatches 记钱的是同一批：decidedMatches（打完分出胜负、没作废、
+   * 不是友谊赛）。那一刻还在打的、作废着的没算钱，不能记进来 ——
+   * 不然它后来打完 / 恢复，settle 以为算过了，这个球员就永远拿不到。
+   */
+  decidedMatches(matches.filter((m) => before(m, upTo)))
+    .filter((m) => m.teamA.includes(playerId) || m.teamB.includes(playerId))
     .map((m) => m.id)
 
 /**

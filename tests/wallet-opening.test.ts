@@ -313,6 +313,40 @@ describe('wallet-claim', () => {
     expect(opening()[0].note?.matchIds).toEqual(['m4'])
   })
 
+  /*
+   * matchIds 只能是认领那一刻**真算了钱**的场次（打完分出胜负、没作废）。
+   * 那时还在打的、或者作废着的也挡进去的话，它后来打完 / 恢复，
+   * wallet-settle 以为认领算过，这个球员就永远拿不到。
+   */
+  const SETTLE = '../../supabase/functions/wallet-settle/index.ts'
+  const settleAs = async (matchId: string, token: string) =>
+    call(await load(SETTLE), { matchId }, token)
+  const matchData = (id: string) =>
+    (fake.db.records.find((x) => x.kind === 'match' && x.id === id) as { data: Row }).data
+
+  it('认领时还在打的一场（没有 endedAt）：不进 matchIds，后来打完照常记', async () => {
+    fake.db.club_members = [{ club_id: 'c1', user_id: 'uid-alice' }]
+    const at = START + 60 * MIN
+    putMatch('c1', match('live', 'p-ghost', 'p-y', at, { status: 'playing', endedAt: undefined }))
+    adopt('p-ghost', 'uid-alice')
+    await claim('p-ghost', 'tok-alice')
+    expect(opening()[0].note?.matchIds).toEqual(['m4'])
+    Object.assign(matchData('live'), { status: 'done', endedAt: Date.now() - MIN })
+    const r = await settleAs('live', 'tok-alice')
+    expect(r.body).toEqual({ entries: [{ uid: 'uid-alice', amount: 30, ref: 'live:p-ghost' }] })
+  })
+
+  it('认领时作废着的一场：不进 matchIds，后来恢复照常记', async () => {
+    fake.db.club_members = [{ club_id: 'c1', user_id: 'uid-alice' }]
+    putMatch('c1', match('vd', 'p-ghost', 'p-y', START + 60 * MIN, { voidedAt: START + 80 * MIN }))
+    adopt('p-ghost', 'uid-alice')
+    await claim('p-ghost', 'tok-alice')
+    expect(opening()[0].note?.matchIds).toEqual(['m4'])
+    matchData('vd').voidedAt = null
+    const r = await settleAs('vd', 'tok-alice')
+    expect(r.body).toEqual({ entries: [{ uid: 'uid-alice', amount: 30, ref: 'vd:p-ghost' }] })
+  })
+
   it('认领两次、换人再认领：都不再写', async () => {
     adopt('p-ghost', 'uid-alice')
     await claim('p-ghost', 'tok-alice')
