@@ -123,14 +123,18 @@ async function post(admin: Admin, rows: Entry[], note: Record<string, unknown>) 
 /**
  * 哪几个球员的这一场已经算进开户余额了。
  *
- * 开户那一笔（opening:<playerId>，见 _shared/opening.ts）的 note.upTo 之前
- * 打完的场次都在那一笔里。上线脚本的 upTo 就是 start_at，本来就挡在外面；
- * 要挡的是 wallet-claim 那种 —— 后来才认领、upTo = 认领那一刻：认领之前
- * 打完、但还没结过的场次（登录后的补结会来结它们），不挡就记两次。
+ * 开户那一笔（opening:<playerId>，见 _shared/opening.ts）：
+ *   · wallet-claim 写的带 note.matchIds —— 只认这几场。认领那一刻还没推上来的
+ *     场次（别人的手机晚同步、手机时钟比服务器慢）endedAt 可能早于 upTo，
+ *     但认领没看见它，得照常记，按 upTo 挡就永远丢了
+ *   · 上线脚本写的没有 matchIds，按 note.upTo：那之前打完的都在里面
+ *     （它的 upTo 就是 start_at，本来就挡在外面）
+ * 不挡的话，认领之后登录补结（startWallet）会把认领算过的场次再记一次。
  */
 async function coveredByOpening(
   admin: Admin,
   playerIds: string[],
+  matchId: string,
   endedAt: number,
 ): Promise<Set<string>> {
   if (playerIds.length === 0) return new Set()
@@ -141,9 +145,14 @@ async function coveredByOpening(
     .in('ref', playerIds.map(openingRef))
   if (error) throw new Error(`读开户余额失败：${error.message}`)
   const out = new Set<string>()
-  for (const e of (data ?? []) as { note?: { playerId?: unknown; upTo?: unknown } | null }[]) {
-    const { playerId, upTo } = e.note ?? {}
-    if (typeof playerId === 'string' && typeof upTo === 'number' && endedAt < upTo) out.add(playerId)
+  type Note = { playerId?: unknown; upTo?: unknown; matchIds?: unknown }
+  for (const e of (data ?? []) as { note?: Note | null }[]) {
+    const { playerId, upTo, matchIds } = e.note ?? {}
+    if (typeof playerId !== 'string') continue
+    const hit = Array.isArray(matchIds)
+      ? matchIds.includes(matchId)
+      : typeof upTo === 'number' && endedAt < upTo
+    if (hit) out.add(playerId)
   }
   return out
 }
@@ -176,7 +185,7 @@ async function settleLive(
     if (typeof p.data?.ownerId === 'string' && p.data.ownerId) owner.set(p.id, p.data.ownerId)
   }
 
-  const covered = await coveredByOpening(admin, [...owner.keys()], row.data.endedAt ?? 0)
+  const covered = await coveredByOpening(admin, [...owner.keys()], row.id, row.data.endedAt ?? 0)
 
   const rows: Entry[] = []
   for (const i of impacts) {

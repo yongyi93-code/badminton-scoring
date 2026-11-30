@@ -4,6 +4,7 @@ import { itemById } from '@/lib/avatar'
 import {
   buyFromWallet,
   CATCH_UP_CAP,
+  claimOpening,
   fetchBalance,
   fetchMyEntries,
   fetchOwnedItems,
@@ -123,10 +124,20 @@ export async function startWallet(uid: string): Promise<void> {
   await refresh()
   await mergeOwned(uid)
   const { refs, firstAt } = await fetchMyEntries()
-  // 一笔流水都没有：钱包可能还没开张，服务端本来也不会记，不用白跑
-  if (firstAt === null) return
   const { matches, players } = useApp.getState()
   const mine = new Set(players.filter((p) => p.ownerId === uid).map((p) => p.id))
+  /*
+   * 认领时那一下 wallet-claim 失败了（离线、5xx、推不上去）就没有别处会再叫：
+   * 账上还没有 opening:<pid> 的我的球员，这里补叫。要在补结之前 ——
+   * 认领记下它算过哪几场，补结才知道那几场别再记。服务端是一次性的、
+   * 没开张也什么都不写，所以放在下面「一笔流水都没有」那一句前面。
+   */
+  for (const pid of mine) {
+    if (walletStore.getState().uid !== uid) return
+    if (!refs.has(`opening:${pid}`)) await claimOpening(pid)
+  }
+  // 一笔流水都没有：钱包可能还没开张，服务端本来也不会记，不用白跑
+  if (firstAt === null) return
   const ids = unsettledMatchIds(matches, mine, refs, firstAt).slice(0, CATCH_UP_CAP)
   for (const id of ids) {
     if (walletStore.getState().uid !== uid) return // 中途换号或登出了

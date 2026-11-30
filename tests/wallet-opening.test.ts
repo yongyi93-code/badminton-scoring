@@ -307,6 +307,12 @@ describe('wallet-claim', () => {
     expect(typeof opening()[0].note?.upTo).toBe('number')
   })
 
+  it('认领那一笔记下它算过哪几场（note.matchIds）', async () => {
+    adopt('p-ghost', 'uid-alice')
+    await claim('p-ghost', 'tok-alice')
+    expect(opening()[0].note?.matchIds).toEqual(['m4'])
+  })
+
   it('认领两次、换人再认领：都不再写', async () => {
     adopt('p-ghost', 'uid-alice')
     await claim('p-ghost', 'tok-alice')

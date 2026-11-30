@@ -15,7 +15,8 @@
  *
  *   金额 = balanceOf(角色, 这个球员所在的群到现在为止的全部场次重放出来的金币)
  *   写法 = 和上线脚本同一笔：opening_balance / opening:<playerId>，
- *          note.upTo = 现在。wallet-settle 看到它就不再记 upTo 之前打完的场次
+ *          note.upTo = 现在，note.matchIds = 这一次真算进去的那几场。
+ *          wallet-settle 只挡 matchIds 里的 —— 认领之后才推上来的场次照常记
  *
  * ref 一个球员只有一个，所以这是**一次性**的：同一个人再调、换了主人
  * 再调、上线脚本已经写过的，都什么都不写。0 也照写一行占住 ref ——
@@ -27,7 +28,12 @@
  * 钱包没开张（start_at 是 null）就什么都不写：开张那一刻上线脚本会算它。
  * ------------------------------------------------------------------ */
 
-import { OPENING_SOURCE, openingBalances, openingRef } from '../_shared/opening.ts'
+import {
+  countedMatchIds,
+  OPENING_SOURCE,
+  openingBalances,
+  openingRef,
+} from '../_shared/opening.ts'
 import {
   callerUid,
   clubMatches,
@@ -102,7 +108,15 @@ Deno.serve(async (req) => {
     const { data, error } = await admin
       .from('wallet_entries')
       .upsert(
-        [{ uid, amount, source: OPENING_SOURCE, ref: openingRef(playerId), note: { playerId, upTo } }],
+        [
+          {
+            uid,
+            amount,
+            source: OPENING_SOURCE,
+            ref: openingRef(playerId),
+            note: { playerId, upTo, matchIds: countedMatchIds(matches, playerId, upTo) },
+          },
+        ],
         { onConflict: 'source,ref', ignoreDuplicates: true },
       )
       .select('uid, amount, ref')

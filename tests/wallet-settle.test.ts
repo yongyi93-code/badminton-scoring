@@ -301,7 +301,7 @@ describe('wallet-settle：记多少', () => {
    * 场次算进去了。登录后的补结（startWallet）会再来结那些场次 ——
    * 这时它已经有主了，不挡的话同一场就记两次。
    */
-  const claimed = (pid: string, uid: string, upTo: number) => {
+  const claimed = (pid: string, uid: string, upTo: number, matchIds?: string[]) => {
     const r = fake.db.records.find((x) => x.kind === 'player' && x.id === pid) as { data: Row }
     r.data = { ...r.data, ownerId: uid }
     entries().push({
@@ -309,16 +309,33 @@ describe('wallet-settle：记多少', () => {
       amount: 30,
       source: 'opening_balance',
       ref: `opening:${pid}`,
-      note: { playerId: pid, upTo },
+      note: matchIds ? { playerId: pid, upTo, matchIds } : { playerId: pid, upTo },
     })
   }
 
-  it('开户余额已经算过的场次（endedAt < upTo）：这个球员不再记，别人照记', async () => {
+  it('开户余额已经算过的场次（在 note.matchIds 里）：这个球员不再记，别人照记', async () => {
     putMatch(match('m1', { teamA: ['p-a', 'p-ghost'], teamB: ['p-b', 'p-x'] }))
-    claimed('p-ghost', 'uid-eve', START + 200 * MIN)
+    claimed('p-ghost', 'uid-eve', START + 200 * MIN, ['m1'])
     const r = await settle('m1')
     expect(r.body).toEqual({ entries: [{ uid: 'uid-alice', amount: 30, ref: 'm1:p-a' }] })
     expect(matchEntries().map((e) => e.ref)).toEqual(['m1:p-a'])
+  })
+
+  /*
+   * 认领那一刻库里还没有这一场（别人的手机晚推上来，或者手机时钟比服务器慢）：
+   * endedAt 虽然早于 upTo，但认领没算过它 —— 只按 matchIds 认，照常记。
+   */
+  it('认领之后才推上来、endedAt 却早于 upTo 的场次：认领没算过，照常记', async () => {
+    putMatch(match('late', { teamA: ['p-ghost'], at: START + 100 * MIN }))
+    claimed('p-ghost', 'uid-eve', START + 200 * MIN, [])
+    const r = await settle('late')
+    expect(r.body).toEqual({ entries: [{ uid: 'uid-eve', amount: 30, ref: 'late:p-ghost' }] })
+  })
+
+  it('上线脚本那一笔（没有 matchIds）：按 upTo 挡', async () => {
+    putMatch(match('m1', { teamA: ['p-ghost'], at: START + 100 * MIN }))
+    claimed('p-ghost', 'uid-eve', START + 200 * MIN)
+    expect((await settle('m1')).body).toEqual({ entries: [] })
   })
 
   it('认领之后才打完的场次：照常记', async () => {

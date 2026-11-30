@@ -6,6 +6,7 @@
  *
  *   source = 'opening_balance'   ref = 'opening:<playerId>'
  *   note   = { playerId, upTo }  —— upTo 之前（endedAt < upTo）打完的场次都算在这一笔里
+ *            wallet-claim 还多记 matchIds：它真看见、真算进去的那几场
  *
  * 两个地方写这一笔，算法是同一份（下面的 openingBalances）：
  *
@@ -14,8 +15,8 @@
  *   wallet-claim                之后才有主的球员（认领那一刻），upTo = 现在
  *
  * ref 一个球员只有一个，所以两边谁先写谁算，后来的什么都不写。
- * wallet-settle 看到这一笔的 upTo，就知道那之前打完的场次已经算过了，
- * 不会再记一次（见那边的 coveredByOpening）。
+ * wallet-settle 看到这一笔，就知道哪些场次已经算过了，不会再记一次
+ * （有 matchIds 按 matchIds，没有就按 upTo，见那边的 coveredByOpening）。
  *
  * 和 coins.ts 一样只引同目录的东西：Deno 的 wallet-claim、Node 跑的脚本、
  * vitest 三边都要载它。
@@ -51,6 +52,18 @@ export function parseStartAt(v: unknown): number | null {
  * 没有 endedAt 的老场次 wallet-settle 永远不记，所以只能在这里算。
  */
 const before = (m: Match, upTo: number) => (m.endedAt ?? m.startedAt ?? 0) < upTo
+
+/**
+ * 这个球员在 upTo 之前打的那几场 —— 开户那一笔算进去的就是它们。
+ *
+ * wallet-claim 把它记在 note.matchIds 里，wallet-settle 只挡这几场：
+ * 认领那一刻还没推上来的场次（别人的手机晚同步、手机时钟比服务器慢），
+ * endedAt 虽然早于 upTo，但认领根本没看见，得照常记。
+ */
+export const countedMatchIds = (matches: Match[], playerId: string, upTo: number): string[] =>
+  matches
+    .filter((m) => before(m, upTo) && (m.teamA.includes(playerId) || m.teamB.includes(playerId)))
+    .map((m) => m.id)
 
 /**
  * 每个账号开户时该有多少。

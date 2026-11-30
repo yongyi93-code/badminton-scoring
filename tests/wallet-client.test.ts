@@ -228,6 +228,34 @@ describe('钱包启动', () => {
     expect(walletStore.getState()).toMatchObject({ uid: 'u2', balance: 7 })
   })
 
+  /*
+   * 认领时那一下 wallet-claim 失败了（离线、5xx、推不上去）：没有别的地方
+   * 会再叫它。启动时把「我的球员里账上还没有 opening:<pid> 的」补叫一遍，
+   * 在补结之前。服务端是一次性的，叫多了只是什么都不写。
+   */
+  it('启动时补叫 wallet-claim：只叫账上还没有开户余额的我的球员，在补结之前', async () => {
+    fetchBalance.mockResolvedValue(10)
+    const a = useApp.getState().addPlayer('我', 'M')
+    const b = useApp.getState().addPlayer('另一个群的我', 'M')
+    const other = useApp.getState().addPlayer('别人', 'M')
+    useApp.setState({
+      players: useApp.getState().players.map((p) =>
+        p.id === other.id ? { ...p, ownerId: 'u2' } : { ...p, ownerId: 'u1' },
+      ),
+    })
+    useApp.getState().addMatch({ ...match({ teamA: [a.id, 'p2'] }), id: undefined } as never)
+    fetchMyEntries.mockResolvedValue({ refs: new Set([`opening:${b.id}`]), firstAt: 0 })
+    const order: string[] = []
+    claimOpening.mockReset()
+    claimOpening.mockImplementation(async (pid: string) => void order.push(`claim:${pid}`))
+    settle.mockReset()
+    settle.mockImplementation(async () => void order.push('settle'))
+    await startWallet('u1')
+    expect(claimOpening).toHaveBeenCalledTimes(1)
+    expect(claimOpening).toHaveBeenCalledWith(a.id)
+    expect(order).toEqual([`claim:${a.id}`, 'settle'])
+  })
+
   it('补结到一半换了账号，后面的不再叫', async () => {
     fetchBalance.mockResolvedValue(1)
     fetchMyEntries.mockResolvedValue({ refs: new Set(), firstAt: 0 })
