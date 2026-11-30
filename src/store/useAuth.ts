@@ -9,6 +9,7 @@ import { startTournamentSync, stopTournamentSync } from '@/lib/tournamentSync'
 import { clearSignCache } from '@/lib/moments'
 import { useApp } from '@/store/useApp'
 import { startWallet, stopWallet } from '@/store/useWallet'
+import { fetchWalletOpen } from '@/lib/wallet'
 /* 那几句话和那两条岔路在 lib 里 —— 理由见那个文件开头 */
 import { readableError, signUpOutcome, type AuthResult } from '@/lib/authText'
 export { readableError, signUpOutcome, type AuthResult }
@@ -101,6 +102,11 @@ function follow(session: Session | null) {
     stopSocial()
     stopTournamentSync()
     stopWallet()
+    /*
+     * 没登录也问一句钱包开没开张（wallet_is_open 谁都能问）：开张之前，
+     * 绑了账号的球员照旧本地买；问不到之前按「不知道」不买（见 buyRoute）
+     */
+    void fetchWalletOpen()
   }
 }
 

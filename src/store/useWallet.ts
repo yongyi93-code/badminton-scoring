@@ -8,9 +8,11 @@ import {
   fetchBalance,
   fetchMyEntries,
   fetchOwnedItems,
+  fetchWalletOpen,
   setSettledHook,
   settleMatch,
   unsettledMatchIds,
+  walletOpen,
   type BuyResult,
 } from '@/lib/wallet'
 
@@ -56,12 +58,13 @@ export function useCoinBalance(ownerId: string | null | undefined, local: number
 /**
  * 买东西走哪条路。
  *
- *   wallet    我自己的号，钱包也读到了：走服务端扣钱包
- *   local     球员没绑账号（代建的球友）：还是本地那一套
- *   offline   我自己的号，但钱包还没读到（离线、刚启动、网不好）：不买
- *   not-mine  绑的是别人的账号：不能替他买
+ *   wallet    钱包开张了、我自己的号、余额也读到了：走服务端扣钱包
+ *   local     球员没绑账号（代建的球友），或者钱包还没开张（服务端说 closed）：
+ *             还是本地那一套 —— 开张之前人人照旧
+ *   offline   我自己的号，但钱包还没读到（离线、刚启动、还不知道开没开张）：不买
+ *   not-mine  钱包开张了（或还不知道），绑的是别人的账号：不能替他买
  *
- * 绑了账号的球员**绝不**走本地：本地买只加 spent、不碰钱包，
+ * 钱包开张之后，绑了账号的球员**绝不**走本地：本地买只加 spent、不碰钱包，
  * 钱包读不到的那一会儿就成了第二个花不完的钱包；买下的东西又会
  * 同步上去，服务端把它当成「已经有了」。
  */
@@ -69,9 +72,11 @@ export type BuyRoute = 'wallet' | 'local' | 'offline' | 'not-mine'
 
 export function buyRoute(ownerId: string | null | undefined): BuyRoute {
   if (!ownerId) return 'local'
+  const open = walletOpen()
+  if (open === 'closed') return 'local'
   const { uid, balance } = walletStore.getState()
   if (uid && ownerId !== uid) return 'not-mine'
-  return uid && balance !== null ? 'wallet' : 'offline'
+  return open === 'open' && uid && balance !== null ? 'wallet' : 'offline'
 }
 
 /**
@@ -121,6 +126,12 @@ export async function startWallet(uid: string): Promise<void> {
   startedFor = uid
   setSettledHook(() => void refresh())
   walletStore.setState({ uid, balance: null })
+  /*
+   * 服务端还没开张（或者问不到）：什么都不做。余额留着 null，界面照旧显示
+   * 本地算的金币；不读余额、不认领、不补结 —— 服务端那时本来也不会记。
+   */
+  if ((await fetchWalletOpen()) !== 'open') return
+  if (walletStore.getState().uid !== uid) return
   await refresh()
   await mergeOwned(uid)
   const { refs, firstAt } = await fetchMyEntries()

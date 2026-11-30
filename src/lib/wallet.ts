@@ -23,6 +23,80 @@ const cloud = async () => (await import('@/lib/supabase')).supabase
 /** 一次启动最多补结多少场。只是给手机的请求数封顶，服务端本来就不会重复记 */
 export const CATCH_UP_CAP = 50
 
+/* ------------------------------------------------------------------ *
+ * 钱包开张了没有（服务端 wallet_is_open，见 033 第十三节）
+ *
+ * App 可能比服务端先上线：033 没跑、函数没部署、开户余额没写的时候，
+ * 照钱包那一套走的话人人都是 0 金币、买不了东西，每一场还白叫一次 404。
+ * 所以先问一句，只有服务端说开了才用钱包：
+ *
+ *   open     用钱包（余额、结算、认领、从钱包买）
+ *   closed   照旧：本地金币、本地买，不叫结算 / 认领
+ *   unknown  还没问到（刚启动、断网）。绑了账号的球员不买（同 offline）；
+ *            结算 / 认领不叫 —— 服务端是幂等的，开张后登录补结会补上
+ *
+ * 见过 open 就记在本机：之后断网启动也照钱包那一套走（不然断网那一会儿
+ * 本地买就成了第二个钱包）。服务端明说 closed 才清掉。
+ * ------------------------------------------------------------------ */
+export type WalletOpen = 'open' | 'closed' | 'unknown'
+
+const OPEN_KEY = 'rally.walletOpen'
+
+function cachedOpen(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(OPEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+let openState: WalletOpen = cachedOpen() ? 'open' : 'unknown'
+
+export function walletOpen(): WalletOpen {
+  return openState
+}
+
+/**
+ * 改开张状态（fetchWalletOpen 和测试用）。open 记进本机；服务端明说 closed
+ * 就把本机记的也清掉 —— 服务端才是准的，断网（unknown）时才靠本机记的。
+ */
+export function setWalletOpen(v: WalletOpen): void {
+  openState = v
+  try {
+    if (v === 'open') globalThis.localStorage?.setItem(OPEN_KEY, '1')
+    if (v === 'closed') globalThis.localStorage?.removeItem(OPEN_KEY)
+  } catch {
+    /* 存不了就只在这一次启动里记着 */
+  }
+}
+
+/**
+ * 问服务端钱包开了没有，结果写进 walletOpen()。
+ *
+ *   true                         → open
+ *   false、或者函数不存在（033 没跑） → closed
+ *   断网、5xx                    → 不动（本机记过 open 就还是 open，否则 unknown）
+ *
+ * 要的是 anon / authenticated 都能执行的 wallet_is_open（033），没登录也能问。
+ */
+export async function fetchWalletOpen(): Promise<WalletOpen> {
+  try {
+    const supabase = await cloud()
+    if (!supabase) return openState
+    const { data, error } = await supabase.rpc('wallet_is_open')
+    if (!error) {
+      setWalletOpen(data === true ? 'open' : 'closed')
+    } else {
+      const code = (error as { code?: string }).code
+      /* PGRST202 = PostgREST 找不到这个函数；42883 = Postgres 说没有这个函数 */
+      if (code === 'PGRST202' || code === '42883') setWalletOpen('closed')
+    }
+  } catch {
+    /* 断网：不动 */
+  }
+  return openState
+}
+
 /** 结算完成后的回调（useWallet 挂上来刷新余额）。不直接 import 它，免得绕成环 */
 let onSettled: (() => void) | null = null
 export function setSettledHook(fn: (() => void) | null): void {
@@ -34,6 +108,8 @@ export function setSettledHook(fn: (() => void) | null): void {
  * 记账失败是小事，不能让「点打完」卡住。
  */
 export async function settleMatch(matchId: string): Promise<void> {
+  /* 钱包没开张（或还不知道）：服务端也不会记，不白叫 */
+  if (openState !== 'open') return
   try {
     const supabase = await cloud()
     if (!supabase) return
@@ -61,6 +137,7 @@ export async function settleMatch(matchId: string): Promise<void> {
  * 出错只进 errorlog。服务端是一次性的，叫多了只是什么都不写。
  */
 export async function claimOpening(playerId: string): Promise<void> {
+  if (openState !== 'open') return
   try {
     const supabase = await cloud()
     if (!supabase) return
@@ -81,7 +158,8 @@ export async function claimOpening(playerId: string): Promise<void> {
 
 /**
  * 哪些比赛该补结：我的球员打的、分出了胜负、不早于 startAt、
- * 而且账本里还没有 `<matchId>:<playerId>` 那一笔的。
+ * 而且账本里还没有 `<matchId>:<playerId>@<endedAt>` 那一笔的
+ * （ref 带 endedAt：重开之后再打完是新的一笔，见 wallet-settle）。
  *
  * 新的排在前面 —— 补结有上限，该先保最近的。
  */
@@ -95,7 +173,7 @@ export function unsettledMatchIds(
     .filter((m) => (m.endedAt ?? 0) >= startAt)
     .filter((m) =>
       [...m.teamA, ...m.teamB].some(
-        (pid) => myPlayerIds.has(pid) && !settledRefs.has(`${m.id}:${pid}`),
+        (pid) => myPlayerIds.has(pid) && !settledRefs.has(`${m.id}:${pid}@${m.endedAt}`),
       ),
     )
     .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
@@ -118,7 +196,22 @@ export async function fetchBalance(): Promise<number | null> {
   }
 }
 
-/** 我的流水里的 ref 和最早一笔的时间（毫秒）。没有流水时 firstAt 为 null */
+/** 一次读多少行流水。PostgREST 每次最多回 max-rows（默认 1000），多的悄悄截掉 */
+const ENTRY_PAGE = 1000
+
+type EntryRow = { ref: string; created_at: string; note?: { upTo?: unknown } | null }
+
+/**
+ * 我的流水里的 ref，和补结从哪一刻算起（firstAt，毫秒）。没有流水时 firstAt 为 null。
+ *
+ * firstAt = 最早一笔的时间，和开户那一笔的 note.upTo 里更早的那个。
+ * 上线脚本的开户那一笔是 --apply 那一刻写的，但 upTo = start_at：
+ * start_at 到 --apply 之间打完的场次那时结算什么都没记（还没有开户那一笔），
+ * 只按 created_at 算的话补结也够不着它们，就永远丢了。
+ *
+ * 一页一页读到空页为止（同 clubMatches）：流水多过一页时只读第一页的话，
+ * 后面那些 ref 看不见，已经记过的场次每次启动都会白叫一遍。
+ */
 export async function fetchMyEntries(): Promise<{
   refs: Set<string>
   firstAt: number | null
@@ -127,24 +220,34 @@ export async function fetchMyEntries(): Promise<{
   try {
     const supabase = await cloud()
     if (!supabase) return empty
-    const { data, error } = await supabase
-      .from('wallet_entries')
-      .select('ref, created_at')
-    if (error || !data) return empty
-    return summarize(data as { ref: string; created_at: string }[])
+    const rows: EntryRow[] = []
+    for (;;) {
+      const { data, error } = await supabase
+        .from('wallet_entries')
+        .select('ref, created_at, note')
+        .order('id')
+        .range(rows.length, rows.length + ENTRY_PAGE - 1)
+      if (error || !data) return empty
+      if (data.length === 0) break
+      rows.push(...(data as EntryRow[]))
+    }
+    return summarize(rows)
   } catch {
     return empty
   }
 }
 
-function summarize(rows: { ref: string; created_at: string }[]): {
+function summarize(rows: EntryRow[]): {
   refs: Set<string>
   firstAt: number | null
 } {
   let firstAt: number | null = null
+  const earlier = (t: number) => {
+    if (Number.isFinite(t) && (firstAt === null || t < firstAt)) firstAt = t
+  }
   for (const r of rows) {
-    const t = Date.parse(r.created_at)
-    if (!Number.isNaN(t) && (firstAt === null || t < firstAt)) firstAt = t
+    earlier(Date.parse(r.created_at))
+    if (r.ref.startsWith('opening:') && typeof r.note?.upTo === 'number') earlier(r.note.upTo)
   }
   return { refs: new Set(rows.map((r) => r.ref)), firstAt }
 }

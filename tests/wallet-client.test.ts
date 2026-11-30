@@ -7,8 +7,13 @@ const fetchBalance = vi.hoisted(() => vi.fn())
 const fetchMyEntries = vi.hoisted(() => vi.fn())
 const buyFromWallet = vi.hoisted(() => vi.fn())
 const fetchOwnedItems = vi.hoisted(() => vi.fn())
+/** 服务端 wallet_is_open 说的（默认开张了；关门的用例自己改） */
+const gate = vi.hoisted(() => ({ open: 'open' as 'open' | 'closed' | 'unknown' }))
+const fetchWalletOpen = vi.hoisted(() => vi.fn(async () => gate.open))
 vi.mock('@/lib/wallet', async (orig) => ({
   ...(await orig<typeof import('@/lib/wallet')>()),
+  fetchWalletOpen,
+  walletOpen: () => gate.open,
   settleMatch: settle,
   claimOpening,
   fetchBalance,
@@ -48,7 +53,7 @@ describe('补结：哪些比赛还没记账', () => {
       match({ id: 'draw', games: [{ a: 10, b: 10, points: null, serveInit: null }] }),
       match({ id: 'booked' }),
     ]
-    const refs = new Set(['booked:p1'])
+    const refs = new Set(['booked:p1@2000'])
     expect(unsettledMatchIds(ms, mine, refs, 1000)).toEqual(['a'])
   })
 
@@ -169,6 +174,7 @@ describe('认领球员时叫 wallet-claim', () => {
 
 describe('钱包启动', () => {
   beforeEach(() => {
+    gate.open = 'open'
     stopWallet()
     settle.mockReset()
     fetchBalance.mockReset()
@@ -219,6 +225,8 @@ describe('钱包启动', () => {
     fetchBalance.mockReturnValueOnce(new Promise<number>((r) => (release = r)))
     fetchMyEntries.mockResolvedValue({ refs: new Set(), firstAt: null })
     const first = startWallet('u1')
+    // 先问开没开张，再读余额：等它真走到读余额那一步再换号
+    await vi.waitFor(() => expect(fetchBalance).toHaveBeenCalledTimes(1))
     stopWallet()
     fetchBalance.mockResolvedValueOnce(7)
     await startWallet('u2')
@@ -272,6 +280,7 @@ describe('钱包启动', () => {
 
 describe('商店：从钱包买', () => {
   beforeEach(() => {
+    gate.open = 'open'
     stopWallet()
     buyFromWallet.mockReset()
     fetchBalance.mockReset()
@@ -326,7 +335,10 @@ describe('商店：从钱包买', () => {
  * 就成了第二个花不完的钱包。
  */
 describe('商店：走哪条路买', () => {
-  beforeEach(() => stopWallet())
+  beforeEach(() => {
+    gate.open = 'open'
+    stopWallet()
+  })
 
   it('自己的号、钱包读到了：走钱包', () => {
     walletStore.setState({ uid: 'u1', balance: 100 })
@@ -351,6 +363,65 @@ describe('商店：走哪条路买', () => {
     expect(buyRoute(null)).toBe('local')
     expect(buyRoute(undefined)).toBe('local')
     walletStore.setState({ uid: 'u1', balance: 100 })
+    expect(buyRoute(null)).toBe('local')
+  })
+})
+
+/* ------------------------------------------------------------------ *
+ * 钱包开张之前（服务端 wallet_is_open 说 false，或者还问不到）
+ *
+ * App 可能比服务端先上线。那时照钱包那一套走的话，人人看到 0 金币、
+ * 买不了东西，每一场还白叫一次结算 —— 所以照旧：本地金币、本地买，
+ * 不读余额、不认领、不补结。
+ * ------------------------------------------------------------------ */
+describe('钱包还没开张', () => {
+  beforeEach(() => {
+    gate.open = 'closed'
+    stopWallet()
+    settle.mockReset()
+    claimOpening.mockReset()
+    fetchBalance.mockReset()
+    fetchMyEntries.mockReset()
+    fetchOwnedItems.mockReset()
+    useApp.getState().resetAll()
+  })
+
+  it('启动：不读余额、不认领、不补结，余额留着 null（界面照旧显示本地金币）', async () => {
+    const p = useApp.getState().addPlayer('我', 'M')
+    useApp.getState().claimPlayer(p.id, 'u1')
+    useApp.getState().addMatch({ ...match({ teamA: [p.id, 'p2'] }), id: undefined } as never)
+    claimOpening.mockClear()
+    settle.mockClear()
+    await startWallet('u1')
+    expect(fetchWalletOpen).toHaveBeenCalled()
+    expect(fetchBalance).not.toHaveBeenCalled()
+    expect(fetchMyEntries).not.toHaveBeenCalled()
+    expect(fetchOwnedItems).not.toHaveBeenCalled()
+    expect(claimOpening).not.toHaveBeenCalled()
+    expect(settle).not.toHaveBeenCalled()
+    expect(walletStore.getState()).toMatchObject({ uid: 'u1', balance: null })
+  })
+
+  it('还问不到（断网、本机也没见过开张）：一样什么都不做', async () => {
+    gate.open = 'unknown'
+    await startWallet('u1')
+    expect(fetchBalance).not.toHaveBeenCalled()
+    expect(walletStore.getState().balance).toBeNull()
+  })
+
+  it('买东西：绑了账号的球员（自己的、别人的、没登录时）都照旧走本地', () => {
+    expect(buyRoute('u1')).toBe('local')
+    walletStore.setState({ uid: 'u1', balance: null })
+    expect(buyRoute('u1')).toBe('local')
+    expect(buyRoute('u2')).toBe('local')
+    expect(buyRoute(null)).toBe('local')
+  })
+
+  it('还不知道开没开张：绑了账号的球员不买（不能先当成没开张）', () => {
+    gate.open = 'unknown'
+    expect(buyRoute('u1')).toBe('offline')
+    walletStore.setState({ uid: 'u1', balance: 100 })
+    expect(buyRoute('u1')).toBe('offline')
     expect(buyRoute(null)).toBe('local')
   })
 })
