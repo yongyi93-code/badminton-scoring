@@ -1,5 +1,12 @@
 import { pick } from './i18n'
-import { chronological, decidedMatches, matchWinnerBySets } from './ranking'
+import {
+  LEVEL_MINS,
+  balanceOf,
+  levelIndexOf,
+  replayMatches as replayShared,
+  type MatchOutcome,
+  type Progress as SharedProgress,
+} from '../../supabase/functions/_shared/coins'
 import {
   DRESS_ITEMS,
   DRESS_SLOTS,
@@ -8,7 +15,7 @@ import {
   dressStartersFor,
   dressUpFor,
 } from './dressup'
-import type { Match, TeamSide } from '@/types'
+import type { Match } from '@/types'
 
 /* ------------------------------------------------------------------ *
  * 角色养成
@@ -21,29 +28,12 @@ import type { Match, TeamSide } from '@/types'
  * 落库的只有「花掉了多少」和「买了什么」，这两个没法从比赛推导。
  * ------------------------------------------------------------------ */
 
-/** 赢一场加多少 MMR */
-export const WIN_POINTS = 10
-
-/**
- * 赢一场拿多少金币。和 MMR 分开，因为这两件事的尺度本来就不一样。
- *
- * MMR 是水平的刻度，一场 10 分，几十场才换一个段位 —— 慢是对的，
- * 那是长期能力的读数。金币是花的钱，一晚上打十场该看得见地富起来，
- * 不然商店里那件 200 的衣服要打二十场，中间十九场都没有盼头。
- *
- * 三倍于 MMR 是照着商店的价目定的，反过来商店也按这个数排价：
- * 最便宜的一件要赢两三场，最贵的那顶王冠框要八十场 —— 一个赢到
- * 手软的人也得打上几个月。改这个数就得回去把价目表一起重排，
- * 不然整个商店会跟着便宜或者贵一倍（这件事已经发生过一次）。
+/*
+ * 赢一场加多少 MMR、赢一场拿多少金币（为什么是三倍于 MMR、改了要回去
+ * 重排商店价目）、输一场扣多少 MMR —— 这三个数连同它们的说明都在
+ * supabase/functions/_shared/coins.ts：服务端算钱用的是同一份。
  */
-export const WIN_COINS = 30
-
-/**
- * 输一场扣多少 MMR（正数，算的时候是减掉）。
- * 扣到 0 就打住，不做负分 —— 打得再差也是从 0 重新爬，不至于挖个坑劝退新人。
- * 金币不受影响。
- */
-export const LOSS_POINTS = 10
+export { WIN_POINTS, WIN_COINS, LOSS_POINTS } from '../../supabase/functions/_shared/coins'
 
 /** 角色性别，只此两种 */
 export type AvatarSex = 'm' | 'f'
@@ -300,14 +290,14 @@ export const IMMORTAL_STEP = 100
  * 所以改这张表会把所有人的段位一起重算，不会留下「老数据按老规则」的烂账。
  */
 export const PET_LEVELS: LevelTier[] = [
-  { name: 'Herald', label: ['先锋', 'Herald'], min: 0, color: '#8fa07d' },
-  { name: 'Guardian', label: ['卫士', 'Guardian'], min: 50, color: '#9fb0bf' },
-  { name: 'Crusader', label: ['中军', 'Crusader'], min: 100, color: '#5fb8a8' },
-  { name: 'Archon', label: ['统帅', 'Archon'], min: 150, color: '#7fc47f' },
-  { name: 'Legend', label: ['传奇', 'Legend'], min: 300, color: '#e3b344' },
-  { name: 'Ancient', label: ['万古', 'Ancient'], min: 400, color: '#b98cd8' },
-  { name: 'Divine', label: ['超凡', 'Divine'], min: 500, color: '#7fb3ff' },
-  { name: 'Immortal', label: ['冠绝', 'Immortal'], min: 700, color: '#ff8a3d' },
+  { name: 'Herald', label: ['先锋', 'Herald'], min: LEVEL_MINS[0], color: '#8fa07d' },
+  { name: 'Guardian', label: ['卫士', 'Guardian'], min: LEVEL_MINS[1], color: '#9fb0bf' },
+  { name: 'Crusader', label: ['中军', 'Crusader'], min: LEVEL_MINS[2], color: '#5fb8a8' },
+  { name: 'Archon', label: ['统帅', 'Archon'], min: LEVEL_MINS[3], color: '#7fc47f' },
+  { name: 'Legend', label: ['传奇', 'Legend'], min: LEVEL_MINS[4], color: '#e3b344' },
+  { name: 'Ancient', label: ['万古', 'Ancient'], min: LEVEL_MINS[5], color: '#b98cd8' },
+  { name: 'Divine', label: ['超凡', 'Divine'], min: LEVEL_MINS[6], color: '#7fb3ff' },
+  { name: 'Immortal', label: ['冠绝', 'Immortal'], min: LEVEL_MINS[7], color: '#ff8a3d' },
 ]
 
 export type LevelInfo = {
@@ -340,10 +330,7 @@ export type LevelInfo = {
  */
 export function levelOf(mmr: number): LevelInfo {
   const pts = Math.max(0, mmr)
-  let index = 0
-  for (let i = 0; i < PET_LEVELS.length; i++) {
-    if (pts >= PET_LEVELS[i].min) index = i
-  }
+  const index = levelIndexOf(pts)
   const tier = PET_LEVELS[index]
   const next = PET_LEVELS[index + 1] ?? null
 
@@ -389,244 +376,39 @@ export function starThreshold(tierIndex: number, star: number): number {
 }
 
 /* ------------------------------------------------------------------ *
- * 积分
+ * 积分、防刷分、加注 —— 规则本体都搬到了 supabase/functions/_shared/coins.ts
+ * （服务端要跑同一份），这里转出去，别处照旧从 avatar 引。
  * ------------------------------------------------------------------ */
 
-/** 爆冷（赢了平均 MMR 比自己高的一方）时，赢的分翻几倍 */
-export const UPSET_MULTIPLIER = 2
-
-/** 碾压时翻几倍。MMR 和金币都翻 —— 和爆冷不一样，爆冷只翻 MMR */
-export const BLOWOUT_MULTIPLIER = 2
-
-/**
- * 碾压：每一局对手的分都不到一半。
- *
- * 21 分制就是对手不超过 10 分，15 分制不超过 7，11 分制不超过 5 ——
- * 一条规则套所有分制，不用每处去查这场球局定的是几分。
- *
- * 拿这一局赢家的分当分母，而不是去查球局规则里的目标分：
- *
- *   一是 replayMatches 手上只有比赛，没有球局，查不到那个目标分；
- *   二是打到平分加赛时（30:28），赢家实际拿的是 30 分，
- *      拿 21 当分母会把 28:30 这种硬仗算成……不，28 本来就不到一半。
- *      真正的差别在另一头：拿实际分当分母更严，而严是对的 ——
- *      一场打到加赛的球，无论如何不该算碾压。
- *
- * 三局两胜要每一局都碾压才算。赢家中间输过一局的话，那一局里
- * 「对手的分」比赢家还高，这个判断自然就不成立了 —— 不用特判。
- *
- * 0:0 的空局要排掉：三局两胜打 2:0 结束时，第三局可能是个没打的空壳，
- * 而 0 不小于 0 的一半，留着它会把每一场碾压都判成不是。
- */
-export function isBlowout(match: Match, winner: TeamSide): boolean {
-  const played = match.games.filter((g) => g.a + g.b > 0)
-  if (played.length === 0) return false
-  return played.every((g) => {
-    const won = winner === 'A' ? g.a : g.b
-    const lost = winner === 'A' ? g.b : g.a
-    return lost * 2 < won
-  })
-}
-
-/* ------------------------------------------------------------------ *
- * 防刷分
- *
- * 两条规矩，挡的是两种不同的刷法，缺一条另一条就有明显的绕法。
- *
- * 先说清楚它们挡不住什么，免得以后有人以为这里已经防死了：
- *
- *   改手机时钟   —— 时间取的是 Date.now()，也就是手机自己的钟。
- *                   往前拨十分钟再点最后一分，时长规矩就过了。
- *                   补不了：这个 App 是离线优先的（球馆信号差是常态），
- *                   改用服务器时间的话，离线打完再同步的人两次写入
- *                   落在同一个服务器时刻，正常打球的反而会被判成 0 分钟。
- *   真人打假球   —— 两个人真的在场上站三分钟，然后记一个 21:0。
- *                   任何时间和场次的规则都看不出来。
- *
- * 这两条挡的是「懒得动」和「重复来」，那是刷分的绝大多数。
- * 真要防死得靠对手确认，那是另一件事。
- * ------------------------------------------------------------------ */
-
-/** 一场球至少要打这么久才算分 */
-export const MIN_SCORING_MS = 3 * 60_000
+export {
+  UPSET_MULTIPLIER,
+  BLOWOUT_MULTIPLIER,
+  isBlowout,
+  MIN_SCORING_MS,
+  scoringSpan,
+  tooQuick,
+  REPEAT_FULL,
+  REPEAT_HALF,
+  repeatFactor,
+  STAKE_MULTIPLIER,
+  STAKE_COIN_LOSS,
+  STAKED_BLOWOUT_BONUS,
+  STAKED_BLOWOUT_COIN_BONUS,
+  STAKED_BLOWOUT_MULTIPLIER,
+  stakeParticipants,
+  stakePending,
+  stakeSettled,
+  stakeApplies,
+  balanceOf,
+} from '../../supabase/functions/_shared/coins'
+export type { MatchImpact, MatchOutcome } from '../../supabase/functions/_shared/coins'
 
 /**
- * 这一场从开始记分到最后一次记分，经过了多久。拿不到时间就返回 null。
- *
- * 起点是「摆上场」——也就是点开记分那一刻，不是「记下第一分」那一刻。
- *
- * 第一版用的是第一分，理由是「摆上场之后热身、等对手、买水，可能过
- * 十分钟才真开打，把那一段算进去等于白送时长」。道理没错，但用下来
- * 太紧了：真实的一场球，从点开记分到打完本来就包着换边、捡球、
- * 喝水那些，按「第一分到最后一分」算会把正常的短局也判成太快。
- * 而这条规矩宁可漏掉几个刷分的，也不该冤枉真打了球的人。
- *
- * 没有 startedAt 的（老数据、或者从队列直接顶上来的边角）退回第一分。
- *
- * 终点用最后一次记分动作，不用「点打完」：
- *   两者之间可以隔很久。十秒点完 21 分、把手机丢那儿等三分钟再点打完，
- *   用 endedAt 就正好放过这种，而那恰恰是要挡的那一类。
+ * 一个人的进度。算账的那几项（胜负、MMR、金币）来自 _shared/coins.ts，
+ * 那边的段位只有下标；这里再补上名字、颜色、星星 —— 那些是显示的事，
+ * 服务端用不着。
  */
-export function scoringSpan(match: Match): number | null {
-  const first = match.startedAt ?? match.firstPointAt
-  const last = match.lastPointAt
-  if (first == null || last == null) return null
-  return Math.max(0, last - first)
-}
-
-/**
- * 这一场太快，不算分。
- *
- * 拿不到时长的一律放行，这是有意的：lastPointAt 是这次改动才开始写的，
- * 两种录法（逐分、直接输入）都会写。所以「没有 lastPointAt」等于
- * 「这条是老版本记的」—— 老账不翻，规矩只从现在往后管。
- */
-export function tooQuick(match: Match): boolean {
-  const span = scoringSpan(match)
-  return span !== null && span < MIN_SCORING_MS
-}
-
-/**
- * 同一组人重复打，第几场之后开始打折。
- *
- * 为什么要这一条：时长规矩挡不住「摆四片场同时刷」「挂机去吃饭」
- * 「把手机时钟往前拨」这三种 —— 它们都只是在跟一个钟较劲。而刷分的
- * 本质不是快，是同样那几个人来回打很多场。掐在这个点上，钟就没用了。
- *
- * 这也不全是防作弊。真正的 Elo 里，反复赢同一个人本来就越赢越少 ——
- * 因为对方分掉下去了。这个 App 是固定 ±10，天生没有那个刹车，
- * 这一条等于把它补回来。
- *
- * 门槛定得比一晚上正常打球高：11 个人轮着转，同一组四个人碰上五次
- * 都难；就算全场只有四个人（这在羽球里太常见了，两对打一晚上），
- * 换着搭档也是三种组合分摊，很难有一种赢到第六场。
- */
-export const REPEAT_FULL = 5
-export const REPEAT_HALF = 10
-
-/** 同一组人第 n 次赢同一组人（n 从 0 起）时，收益乘几 */
-export function repeatFactor(seen: number): number {
-  if (seen < REPEAT_FULL) return 1
-  if (seen < REPEAT_HALF) return 0.5
-  return 0
-}
-
-/**
- * 「这个球局里、这一组人、这一边赢」的标识。
- *
- * 赢家和输家分开记，两边各自排序 —— 换了搭档就是另一组，
- * 反过来赢也是另一组。四个人打一晚上，正常会换搭档也会互有胜负，
- * 落在好几个不同的标识上；刷分的那种从头到尾只落在同一个上。
- *
- * 必须带上球局，这一点是写测试时发现的：不带的话计数就是「这辈子」。
- * 每周固定跟同一个人打单打的两个人，打满十场之后就永远不再涨分了 ——
- * 那不是防作弊，那是把最忠实的用户赶走。折扣只在一个晚上之内有意义。
- *
- * 代价说清楚：换个球局，计数就从头开始。刷分的人多开几个球局就能
- * 绕过去。没按「按天」算是因为球局本来就是这个 App 里「一场球」的单位，
- * 跨零点还在打的那种按天算反而会拦腰断掉。多开球局这条留给对手确认去堵。
- */
-function matchupKey(match: Match, winners: string[], losers: string[]): string {
-  const w = [...winners].sort().join(',')
-  const l = [...losers].sort().join(',')
-  return `${match.sessionId}|${w}>${l}`
-}
-
-/* ------------------------------------------------------------------ *
- * 加注
- *
- * 开打前双方讲好「这场打大的」：赢的一方 MMR 和金币都双倍，
- * 输的一方 MMR 扣双倍。钱是系统出的，不从对手兜里掏。
- *
- * 为什么不做真的对赌（金币在人之间转）：
- * 现在这一整套防刷分管的都是「一个人能赚多快」，一条都不管「转账」。
- * 开了转移的口子，注册几个小号老实打、再把金币全押给大号，
- * 规矩一条没破，大号一夜暴富。真对赌要等对手确认做完。
- *
- * 为什么加注不叠加、也是最多双倍：
- * 刷分的人打 21:0 本来就拿双倍（碾压），加注给不了他更多 ——
- * 也就是说这个功能一点没有抬高刷分的天花板。
- * 而对正常打球的人，它让一场 21:18 的硬仗也值双倍，那才是它存在的意义。
- * ------------------------------------------------------------------ */
-
-/** 加注赢了翻几倍。和碾压、爆冷同一个数 —— 任何加成最多双倍 */
-export const STAKE_MULTIPLIER = 2
-
-/** 加注输了扣多少金币。没加注的场次输了一分不扣，这是唯一的例外 */
-export const STAKE_COIN_LOSS = WIN_COINS * STAKE_MULTIPLIER
-
-/**
- * 加注的场次又打出碾压：在双倍之上再加一档，MMR 变成 30（双倍 20 + 10）。
- *
- * 这是「任何加成最多双倍」唯一的例外，而且是有意开的：说好打大的、
- * 结果还被打到不够一半的分，那一场在场上就是比别的场重，
- * 记分也该照这个重量来。输赢同一个数 —— 双方是讲好的，刻度当然一样。
- */
-export const STAKED_BLOWOUT_BONUS = WIN_POINTS
-
-/**
- * 加注又碾压时，金币在双倍之上再加的那一档 —— 90（双倍 60 + 30）。
- *
- * 和 MMR 走同一条阶梯：两边都是「基数 → 双倍 → 三倍」。
- * 分开两套倍数试过，结果是同一场球两个数字讲两个故事，
- * 场上没人对得上账；同一条阶梯只要记住一句「这一场算三场」。
- */
-export const STAKED_BLOWOUT_COIN_BONUS = WIN_COINS
-
-/**
- * 加注 + 碾压那一场相当于几场普通的。MMR 和金币是同一个数，
- * 所以界面上只要说一次「三倍」，不用分开讲两遍。
- */
-export const STAKED_BLOWOUT_MULTIPLIER =
-  (WIN_POINTS * STAKE_MULTIPLIER + STAKED_BLOWOUT_BONUS) / WIN_POINTS
-
-/** 这一场里所有会被加注影响到的人 */
-export const stakeParticipants = (match: Match): string[] => [
-  ...match.teamA,
-  ...match.teamB,
-]
-
-/**
- * 还差谁点确认。
- *
- * 发起的人不用点 —— 他按下加注就等于同意了。
- * 其余每一个人都要点，包括发起人的搭档：他的金币和分一样要跟着翻，
- * 凭什么由队友替他决定。
- */
-export function stakePending(match: Match): string[] {
-  const ok = new Set([...(match.stakeOk ?? []), ...(match.stakeBy ? [match.stakeBy] : [])])
-  return stakeParticipants(match).filter((id) => !ok.has(id))
-}
-
-/** 场上每个人都点过头了 */
-export const stakeSettled = (match: Match): boolean =>
-  stakePending(match).length === 0
-
-/**
- * 这一场的加注算不算数。三个条件缺一不可：
- *
- * 1. 真的加过注
- * 2. 场上每个人都在自己手机上点过确认
- * 3. 这一场是逐分记下来的
- *
- * 第 3 条是为了让加注永远是「开打前定的」。「直接输入最终比分」
- * 是打完之后才录的，那时候谁赢已经知道了 —— 全员确认在那种局面下
- * 也证明不了什么，因为所有人都看得见结果。
- *
- * 界面上还会更早拦一次（加注的场次不给用直接输入），
- * 那层是为了别让人白确认一轮才发现不算数；这一层是算分的最后一道。
- */
-export function stakeApplies(match: Match): boolean {
-  return match.staked === true && match.firstPointAt != null && stakeSettled(match)
-}
-
-export type Progress = {
-  wins: number
-  losses: number
-  /** MMR，最低 0，不会变成负数 */
-  mmr: number
-  /** 累计赚到的金币（还没扣花掉的） */
-  coins: number
+export type Progress = Omit<SharedProgress, 'level'> & {
   level: LevelInfo
 }
 
@@ -638,241 +420,19 @@ export const emptyProgress = (): Progress => ({
   level: levelOf(0),
 })
 
-/** 一场比赛落到某个人头上的结果。重放算出来的，不落库 */
-export type MatchImpact = {
-  playerId: string
-  won: boolean
-  /**
-   * 这一场 MMR 的增减。
-   * 输球扣到 0 就打住，所以负的那一侧可能比 LOSS_POINTS 小，甚至是 0 ——
-   * 赛后页面要显示的是真实发生的变化，不是规则上的名义值。
-   */
-  delta: number
-  mmrBefore: number
-  mmrAfter: number
-  /** 这一场赚到的金币，输球为 0 */
-  coins: number
-}
-
-/** 一场比赛的完整账：谁赢、算不算爆冷、每个人各自变了多少 */
-export type MatchOutcome = {
-  matchId: string
-  winner: TeamSide
-  /** 赢的这队打之前平均 MMR 更低 —— 这一场算爆冷，赢家 MMR 双倍 */
-  upset: boolean
-  /** 每一局对手都不到一半的分 —— 这一场算碾压，赢家 MMR 和金币都双倍 */
-  blowout: boolean
-  /** 打得太快（不到 MIN_SCORING_MS）—— 这一场进战绩，但不动 MMR 和金币 */
-  tooQuick: boolean
-  /** 这一组人这样赢过几次了（不含这一场）。到了 REPEAT_FULL 就开始打折 */
-  repeats: number
-  /** 开打前加过注，而且这一场是逐分记的 —— 双倍，输的那边也扣双倍 */
-  staked: boolean
-  impacts: MatchImpact[]
-}
-
 /**
- * 按时间顺序重放所有比赛，算出每个人的 MMR、金币和战绩，
- * 同时把每一场各自的增减记下来。
- *
- * 为什么必须一场一场推，不能用「胜场×10 − 负场×10」这个公式：
- *
- * 1. MMR 到 0 就不再往下扣。先输 3 场再赢 2 场，逐场算是 0→0→0→10→20，
- *    公式算是 2×10 − 3×10 = −10。两个结果不一样，逐场推的才是我们要的。
- * 2. 爆冷加倍要看「打这场的当下双方 MMR 谁高」，那是个随时间变的量，
- *    只有重放才知道。
- *
- * 每场的增减和总进度是同一次重放的两个产物，故意不拆成两个函数 ——
- * 拆开就是两份 MMR 规则，改一处漏一处的时候，赛后页面显示的
- * 「+20」和排行榜上实际涨的分就对不上了。
- *
- * 代价是 O(比赛数 × 每场人数)，几千场也就几万次运算，无所谓。
+ * 按时间顺序重放所有比赛 —— 算法本体（为什么必须一场一场推、
+ * 加成怎么叠、防刷分怎么折）在 supabase/functions/_shared/coins.ts，
+ * 服务端跑的是同一份。这里只是把段位下标补成完整的 LevelInfo。
  */
 export function replayMatches(matches: Match[]): {
   progress: Map<string, Progress>
   outcomes: Map<string, MatchOutcome>
 } {
-  const out = new Map<string, Progress>()
-  const outcomes = new Map<string, MatchOutcome>()
-  const get = (id: string) => {
-    let p = out.get(id)
-    if (!p) {
-      p = emptyProgress()
-      out.set(id, p)
-    }
-    return p
-  }
-  const avgMmr = (team: string[]) =>
-    team.length ? team.reduce((s, id) => s + get(id).mmr, 0) / team.length : 0
-  /*
-   * 「这个球局里，这一组人这样赢过几次了」。跟着重放一路累加 ——
-   * 重放本来就是从头按时间走一遍，数到第几次是顺手的事。
-   */
-  const seenMatchups = new Map<string, number>()
-  /** 这一组人这个球局里已经赢过几次（不含这一场） */
-  const repeatsOf = (m: Match, winners: string[], losers: string[]) => {
-    const key = matchupKey(m, winners, losers)
-    const seen = seenMatchups.get(key) ?? 0
-    seenMatchups.set(key, seen + 1)
-    return seen
-  }
-
-  for (const m of chronological(decidedMatches(matches))) {
-    const winnerSide = matchWinnerBySets(m)
-    if (!winnerSide) continue
-    const winners = winnerSide === 'A' ? m.teamA : m.teamB
-    const losers = winnerSide === 'A' ? m.teamB : m.teamA
-
-    // 爆冷：赢的这队打这场之前平均 MMR 更低
-    const upset = avgMmr(winners) < avgMmr(losers)
-    // 碾压：每一局对手都不到一半的分
-    const blowout = isBlowout(m, winnerSide)
-
-    // 加注：开打前讲好的双倍
-    const staked = stakeApplies(m)
-
-    /*
-     * 加成一律双倍，互相不叠加 —— 只有一个例外：加注 + 碾压。
-     *
-     * 不叠加是因为叠起来就是四倍八倍，一场球顶好几场：分数忽上忽下
-     * 失去意义，也正好给刷分的人指路（找个分低的队友，加注，赢一场 21:5）。
-     *
-     * 那个例外没有破坏这件事：加注要场上四个人各自在自己手机上点头，
-     * 刷分的人拿不到 —— 他真正能自己造出来的只有碾压，而碾压本来就是双倍。
-     * 也就是说天花板对一个人独自刷分的人没变，变的只是「四个人讲好打大的、
-     * 结果还被打爆」那一场。
-     */
-    const stakedBlowout = staked && blowout
-    const gain = stakedBlowout
-      ? WIN_POINTS * STAKE_MULTIPLIER + STAKED_BLOWOUT_BONUS
-      : upset || blowout || staked
-        ? WIN_POINTS * UPSET_MULTIPLIER
-        : WIN_POINTS
-    /*
-     * 金币跟着碾压和加注翻，不跟着爆冷。
-     *
-     * 爆冷是「对手比你强」，那是 MMR 该管的事；金币是买装备的钱，
-     * 按「你打得多干净」给更直观。加注要跟着翻是因为它是双方讲好的，
-     * 场上人人知道 —— 说好打大的，赢了却只多拿分不多拿钱，说不过去。
-     */
-    const coinGain = stakedBlowout
-      ? WIN_COINS * BLOWOUT_MULTIPLIER + STAKED_BLOWOUT_COIN_BONUS
-      : blowout || staked
-        ? WIN_COINS * BLOWOUT_MULTIPLIER
-        : WIN_COINS
-    /*
-     * 输的一方只在加注时扣双倍。
-     *
-     * 碾压和爆冷不加重处罚：那两种是系统判出来的，输的人没同意过。
-     * 加注是他自己点头的（而且是在自己手机上点的），那才叫赌注 ——
-     * 没有下行风险的赌注不是赌注。
-     *
-     * 碾压也扣双倍：被打到不够一半的分，那是场上所有人都看见的事，
-     * 赢的那边拿双倍，输的这边也该照这个刻度算。原来只翻赢的一侧，
-     * 于是一场 21:3 和一场 21:19 对输家是一样的代价 —— 那不对。
-     *
-     * 爆冷不在内，还是扣原样。爆冷是「对手明明分比你低却赢了」，
-     * 说的是对手超常，不是你被打爆 —— 输给一个分低的人已经够难受了，
-     * 再加倍扣是罚错了东西。
-     */
-    const lossPoints = stakedBlowout
-      ? LOSS_POINTS * STAKE_MULTIPLIER + STAKED_BLOWOUT_BONUS
-      : staked || blowout
-        ? LOSS_POINTS * STAKE_MULTIPLIER
-        : LOSS_POINTS
-    /*
-     * 金币只在加注的场次扣 —— 这是「金币只涨不跌」唯一的例外，
-     * 而且是本人点头换来的。
-     *
-     * 碾压不扣金币，哪怕它现在扣双倍 MMR。两者的区别在「同没同意」：
-     * 加注是四个人各自在自己手机上点过头的，输了掏钱是那笔交易的一半；
-     * 碾压是系统按比分判的，没人点过头，凭什么动他攒装备的钱。
-     * MMR 是水平的刻度，被打爆就该往下走；金币是劳动所得，不该没收。
-     *
-     * 扣到 0 就打住，和 MMR 同一个做法。
-     *
-     * 有个边角要说清楚：余额 = 赚到的 − 花掉的。一个人把钱花光了
-     * （余额 0）再输一场加注，赚到的那一栏掉了 60，但余额本来就是 0，
-     * 看起来像没扣。要修得让重放知道他花了多少，而「花掉多少」是落库的、
-     * 不是从比赛推出来的 —— 为这个边角把那条界线打通不值得。
-     */
-    const coinLoss = stakedBlowout
-      ? WIN_COINS * STAKE_MULTIPLIER + STAKED_BLOWOUT_COIN_BONUS
-      : staked
-        ? STAKE_COIN_LOSS
-        : 0
-
-    /*
-     * 打折和不算分，最后一起乘上去。
-     *
-     * 两条防刷分的规矩都只动 MMR 和金币，不动胜负场次 ——
-     * 球是真打了的（或者至少记下来了），战绩里该留着；
-     * 把它从战绩里也抹掉，等于替人判定「这场不作数」，
-     * 那是另一个性质的事，我们没有那个把握。
-     *
-     * 输的那一边同样打折。只打赢家的折会让反复对打变成净扣分：
-     * 全场只有四个人打一晚上的那种（羽球里太常见了），
-     * 到后面就是赢的不加、输的照扣，那不是我们要的。
-     */
-    const quick = tooQuick(m)
-    const repeats = repeatsOf(m, winners, losers)
-    const factor = quick ? 0 : repeatFactor(repeats)
-
-    const finalGain = Math.round(gain * factor)
-    const finalCoins = Math.round(coinGain * factor)
-    const finalLoss = Math.round(lossPoints * factor)
-    const finalCoinLoss = Math.round(coinLoss * factor)
-    const impacts: MatchImpact[] = []
-
-    for (const id of winners) {
-      const p = get(id)
-      const before = p.mmr
-      p.wins += 1
-      p.mmr += finalGain
-      p.coins += finalCoins
-      impacts.push({
-        playerId: id,
-        won: true,
-        delta: p.mmr - before,
-        mmrBefore: before,
-        mmrAfter: p.mmr,
-        coins: finalCoins,
-      })
-    }
-    for (const id of losers) {
-      const p = get(id)
-      const before = p.mmr
-      const coinsBefore = p.coins
-      p.losses += 1
-      // 输球扣分，但扣到 0 就打住，不做负分
-      p.mmr = Math.max(0, p.mmr - finalLoss)
-      // 金币只有加注的场次才扣，同样扣到 0 为止
-      p.coins = Math.max(0, p.coins - finalCoinLoss)
-      impacts.push({
-        playerId: id,
-        won: false,
-        delta: p.mmr - before,
-        mmrBefore: before,
-        mmrAfter: p.mmr,
-        // 负数：结算页要显示「金币 −20」。真扣掉多少以封底后为准
-        coins: p.coins - coinsBefore,
-      })
-    }
-
-    outcomes.set(m.id, {
-      matchId: m.id,
-      winner: winnerSide,
-      upset,
-      blowout,
-      tooQuick: quick,
-      repeats,
-      staked,
-      impacts,
-    })
-  }
-
-  for (const p of out.values()) p.level = levelOf(p.mmr)
-  return { progress: out, outcomes }
+  const { progress, outcomes } = replayShared(matches)
+  const full = new Map<string, Progress>()
+  for (const [id, p] of progress) full.set(id, { ...p, level: levelOf(p.mmr) })
+  return { progress: full, outcomes }
 }
 
 export function progressByPlayer(matches: Match[]): Map<string, Progress> {
@@ -1004,12 +564,6 @@ export const newAvatar = (playerId: string, sex: AvatarSex): AvatarProfile =>
     spent: 0,
     createdAt: Date.now(),
   })
-
-/** 还剩多少金币能花。金币只增不减，所以正常不会为负，夹一下防御 */
-export const balanceOf = (
-  avatar: AvatarProfile | undefined,
-  coins: number,
-): number => Math.max(0, coins - (avatar?.spent ?? 0))
 
 export type BuyBlock = 'owned' | 'level' | 'money' | null
 
