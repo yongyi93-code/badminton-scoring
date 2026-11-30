@@ -20,6 +20,15 @@
  * 做完（和花钱同一把），办公室同时报两次也不会一起付过封顶。
  *
  * 钱包没开张（start_at 是 null）：什么都不写，credited 0。
+ *
+ * -------------------------------------------------------------------
+ * 部署：supabase functions deploy office-earn --no-verify-jwt
+ *
+ * 办公室只带 x-office-key，没有用户的登录令牌。Supabase 网关默认的
+ * 「Verify JWT」开着的话，请求在进这个函数之前就被拒了（401）。所以
+ * 这个函数关掉网关那一道，自己用 x-office-key 验身份（officeOf）。
+ * 办公室要是另外带了 apikey / Authorization: Bearer <anon key>（有的客户端
+ * 库默认会带）也没关系：这里**不看** Authorization，不把它当成用户令牌。
  * ------------------------------------------------------------------ */
 
 import { balanceOf, CORS, describe, getAdmin, json, officeOf, startAt, type Admin } from '../_shared/admin.ts'

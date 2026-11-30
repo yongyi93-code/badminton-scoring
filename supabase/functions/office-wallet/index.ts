@@ -12,6 +12,15 @@
  *
  * 摆设里每一样都得是自己买过的（owned_items，办公室的东西）；格式见
  * _shared/office.ts 的 parseLayout。有一样不对整份都不存。
+ *
+ * -------------------------------------------------------------------
+ * 部署：supabase functions deploy office-wallet --no-verify-jwt
+ *
+ * 办公室只带 x-office-key，没有用户的登录令牌。Supabase 网关默认的
+ * 「Verify JWT」开着的话，请求在进这个函数之前就被拒了（401）。所以
+ * 这个函数关掉网关那一道，自己用 x-office-key 验身份（officeOf）。
+ * 办公室要是另外带了 apikey / Authorization: Bearer <anon key>（有的客户端
+ * 库默认会带）也没关系：这里**不看** Authorization，不把它当成用户令牌。
  * ------------------------------------------------------------------ */
 
 import { buyFor } from '../_shared/buy.ts'
@@ -71,11 +80,16 @@ Deno.serve(async (req) => {
     }
 
     if (req.method !== 'POST') return json({ error: '只认 GET / POST' }, 405)
-    const body = await req.json().catch(() => ({}))
+    const raw = await req.json().catch(() => ({}))
+    /* 数字、字符串、数组、null 都不是我们要的：400，不是 500（'layout' in 42 会抛） */
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return json({ error: '要给 buy 或 layout' }, 400)
+    }
+    const body = raw as Record<string, unknown>
 
-    if (typeof body?.buy === 'string' && body.buy) return await buyFor(uid, body.buy, null)
+    if (typeof body.buy === 'string' && body.buy) return await buyFor(uid, body.buy, null)
 
-    if (body && 'layout' in body) {
+    if ('layout' in body) {
       const layout = parseLayout(body.layout)
       if (!layout) return json({ error: 'bad-layout' }, 400)
       const owned = new Set(await ownedOffice(admin, uid, await officeCatalog(admin)))

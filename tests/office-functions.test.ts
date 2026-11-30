@@ -39,19 +39,24 @@ const officeEntries = () => entries().filter((e) => e.source.startsWith('office_
 
 async function send(
   fn: string,
-  init: { method?: string; body?: unknown; token?: string; key?: string },
+  init: { method?: string; body?: unknown; token?: string; key?: string; anon?: boolean; raw?: string },
 ) {
   const h: Handler = await load(fn)
   return hush(async () => {
     const headers = new Headers({ 'content-type': 'application/json' })
     if (init.token) headers.set('Authorization', `Bearer ${init.token}`)
+    /* 有的客户端库默认带上 anon key（apikey + Authorization: Bearer <anon>） */
+    if (init.anon) {
+      headers.set('apikey', 'anon-key')
+      headers.set('Authorization', 'Bearer anon-key')
+    }
     if (init.key !== undefined) headers.set('x-office-key', init.key)
     const method = init.method ?? 'POST'
     const res = await h(
       new Request('http://fake/f', {
         method,
         headers,
-        body: method === 'GET' ? undefined : JSON.stringify(init.body ?? {}),
+        body: method === 'GET' ? undefined : (init.raw ?? JSON.stringify(init.body ?? {})),
       }),
     )
     return { status: res.status, body: (await res.json().catch(() => null)) as Row | null }
@@ -313,7 +318,7 @@ describe('office-earn：马来西亚的月份', () => {
   it('myMonthStart：31 号 23:59 MYT 和 1 号 00:01 MYT 是两个月', () => {
     expect(myMonthStart(Date.parse('2026-10-31T23:59:00+08:00'))).toBe('2026-09-30T16:00:00.000Z')
     expect(myMonthStart(Date.parse('2026-11-01T00:01:00+08:00'))).toBe('2026-10-31T16:00:00.000Z')
-    // UTC 已经是 1 号、马来西亚还是 1 号：同一个月
+    // UTC 还是 11 月 30 号、马来西亚已经是 12 月 1 号：算 12 月
     expect(myMonthStart(Date.parse('2026-11-30T20:00:00Z'))).toBe('2026-11-30T16:00:00.000Z')
     expect(myMonthStart(Date.parse('2026-12-31T15:59:59Z'))).toBe('2026-11-30T16:00:00.000Z')
     expect(myMonthStart(Date.parse('2026-12-31T16:00:00Z'))).toBe('2026-12-31T16:00:00.000Z')
@@ -441,6 +446,46 @@ describe('office-wallet', () => {
   it('POST 什么都没给：400', async () => {
     const key = await keyOf()
     expect((await walletPost(key, {})).status).toBe(400)
+  })
+})
+
+/*
+ * 这两个函数部署时关掉网关的 Verify JWT（--no-verify-jwt），自己看 x-office-key。
+ * 有的客户端库默认还带 apikey / Authorization: Bearer <anon key> —— 那不是
+ * 用户令牌，函数不能因此拒绝，也不能把它当成谁。
+ */
+describe('办公室函数：只看 x-office-key', () => {
+  it('另外带了 anon key（apikey + Authorization）：照常认钥匙', async () => {
+    const key = await keyOf()
+    fund('uid-alice', 500)
+    const e = await send(EARN, { key, anon: true, body: { events: sales(1) } })
+    expect(e.status).toBe(200)
+    expect(e.body).toMatchObject({ credited: 300 })
+    const g = await send(WALLET, { method: 'GET', key, anon: true })
+    expect(g.status).toBe(200)
+    expect(g.body).toMatchObject({ balance: 800 })
+  })
+
+  it('只带用户令牌、不带 x-office-key：401（令牌不能顶替钥匙）', async () => {
+    await keyOf()
+    expect((await send(EARN, { token: 'tok-alice', body: { events: sales(1) } })).status).toBe(401)
+    expect((await send(WALLET, { method: 'GET', token: 'tok-alice' })).status).toBe(401)
+  })
+
+  it('office-wallet POST 的请求体不是对象（数字、数组、null）：400，不是 500', async () => {
+    const key = await keyOf()
+    for (const raw of ['42', '[1,2]', 'null', '"layout"']) {
+      const r = await send(WALLET, { key, raw })
+      expect(r.status, raw).toBe(400)
+    }
+  })
+
+  it('两个函数的文件头写明了 --no-verify-jwt', async () => {
+    const { readFileSync } = await import('node:fs')
+    for (const f of ['office-earn', 'office-wallet']) {
+      const src = readFileSync(`supabase/functions/${f}/index.ts`, 'utf8')
+      expect(src, f).toContain(`supabase functions deploy ${f} --no-verify-jwt`)
+    }
   })
 })
 

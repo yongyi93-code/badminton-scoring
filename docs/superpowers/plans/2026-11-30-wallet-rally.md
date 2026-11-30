@@ -186,3 +186,16 @@ Behaviour of `office-earn`: amount per kind from `wallet_config`; `ref = "<offic
 - [ ] **Step 1:** On a test Supabase project: run 033–035, deploy the five functions, set `start_at`, run `wallet-opening.ts --apply`, play a match from two phones, buy an item, check balances.
 - [ ] **Step 2:** Send the owner: the dry-run totals from production, and what players will see change (one coin number instead of one per club).
 - [ ] **Step 3:** Only after the owner says go: same steps on production, then push `main` (GitHub Pages deploys the app).
+
+**Launch order (added after the final review — strict, same on the test project and production):**
+
+1. SQL Editor: `033-wallet.sql` → `034-catalog-rally.sql` → `035-catalog-office.sql`.
+2. Deploy the six functions:
+   `supabase functions deploy wallet-settle wallet-claim wallet-buy office-register`
+   `supabase functions deploy office-earn office-wallet --no-verify-jwt`
+   (the office sends only `x-office-key`, no user JWT; with the gateway's Verify JWT on, those two calls are rejected before the function runs. The functions check the office key themselves and ignore any `apikey` / `Authorization: Bearer <anon key>` the client adds.)
+3. Set `wallet_config.start_at`.
+4. Run `node scripts/wallet-opening.ts` (dry run → owner's yes) and then `--apply` **immediately**. Its last step sets `wallet_config.opened = true`; the app asks `wallet_is_open()` (start_at set AND opened) and only then uses the wallet. Dry run lists owners whose account no longer exists (or whose ownerId is not a uuid); `--apply` skips them and reports. Matches that end between `start_at` and `--apply` are not paid at that moment (no opening row yet); the next settle / login catch-up pays them (catch-up starts from the opening row's `upTo`).
+5. Only then merge / push `main`.
+
+With the `wallet_is_open` gate, merging before the server side is ready is now safe (the app keeps local coins and the local buy path, and makes no settle / claim calls until the wallet is open), but follow the order above anyway.
