@@ -52,7 +52,8 @@
 -- （pg_advisory_xact_lock），同一个人的两次花钱就排队；余额不够
 -- 返回 false，够了就写一行 spend_shop（负数）。
 --
---   · 同一个 ref 再来一次：不重复扣，直接返回 true（调用方重试是安全的）
+--   · 同一个 ref、同一个人、同一个金额再来一次：不重复扣，返回 true
+--     （调用方重试是安全的）；ref 被别人或别的金额用过：报错
 --   · security definer + 固定 search_path，所以只能 service_role 能跑；
 --     Postgres 新建函数默认谁都能 execute，下面紧跟着 revoke
 -- ===================================================================
@@ -224,6 +225,8 @@ set search_path = public
 as $$
 declare
   bal bigint;
+  prev_uid uuid;
+  prev_amount integer;
 begin
   if p_amount is null or p_amount <= 0 then
     raise exception 'wallet_spend: amount must be positive';
@@ -232,12 +235,18 @@ begin
   -- 同一个人的花钱排队；锁跟着事务走，提交或回滚自动放
   perform pg_advisory_xact_lock(hashtext(p_uid::text));
 
-  -- 同一个 ref 已经扣过：不重复扣，当成功
-  if exists (
-    select 1 from public.wallet_entries
-    where source = 'spend_shop' and ref = p_ref
-  ) then
-    return true;
+  -- 同一个 ref 已经有一行：只有「同一个人、同一个金额」才算重试，
+  -- 当成功、不重复扣；ref 被别人或别的金额用过就报错，绝不能
+  -- 在没扣钱的情况下说「付过了」
+  select uid, amount into prev_uid, prev_amount
+  from public.wallet_entries
+  where source = 'spend_shop' and ref = p_ref;
+
+  if found then
+    if prev_uid = p_uid and prev_amount = -p_amount then
+      return true;
+    end if;
+    raise exception 'wallet_spend: ref % already used by a different spend', p_ref;
   end if;
 
   select coalesce(sum(amount), 0) into bal

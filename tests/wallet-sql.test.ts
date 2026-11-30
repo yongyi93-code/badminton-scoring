@@ -166,6 +166,25 @@ describe('033-wallet.sql', () => {
     expect(fn).toMatch(/balance|sum\(amount\)/)
     expect(fn).toContain("'spend_shop'")
 
+    // 并发性质：先锁，再读余额，再写；重复 ref 的检查在锁之后、且认 uid 和金额
+    const idx = (re: RegExp) => fn.search(re)
+    const iLock = idx(/pg_advisory_xact_lock\(hashtext\(p_uid::text\)\)/)
+    const iDup = idx(/from public\.wallet_entries\s+where source = 'spend_shop' and ref = p_ref/)
+    const iSum = idx(/sum\(amount\)/)
+    const iFalse = idx(/return false/)
+    const iIns = idx(/insert into public\.wallet_entries/)
+    expect(iLock).toBeGreaterThanOrEqual(0)
+    expect(iLock).toBeLessThan(iDup)
+    expect(iDup).toBeLessThan(iSum)
+    expect(iSum).toBeLessThan(iFalse)
+    expect(iFalse).toBeLessThan(iIns)
+    // 函数里第一个 return 必须在锁之后
+    expect(idx(/return /)).toBeGreaterThan(iLock)
+    // 只有同 uid、同金额才算重试；否则报错
+    expect(fn).toMatch(/prev_uid = p_uid and prev_amount = -p_amount/)
+    expect(fn).toMatch(/raise exception 'wallet_spend: ref/)
+    expect(fn).toContain("values (p_uid, -p_amount, 'spend_shop', p_ref, p_note)")
+
     const head = statements.find((s) =>
       s.startsWith('create or replace function public.wallet_spend'),
     )!
