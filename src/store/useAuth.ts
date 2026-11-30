@@ -8,6 +8,7 @@ import { startSocial, stopSocial } from '@/store/useSocial'
 import { startTournamentSync, stopTournamentSync } from '@/lib/tournamentSync'
 import { clearSignCache } from '@/lib/moments'
 import { useApp } from '@/store/useApp'
+import { startWallet, stopWallet } from '@/store/useWallet'
 /* 那几句话和那两条岔路在 lib 里 —— 理由见那个文件开头 */
 import { readableError, signUpOutcome, type AuthResult } from '@/lib/authText'
 export { readableError, signUpOutcome, type AuthResult }
@@ -93,10 +94,13 @@ function follow(session: Session | null) {
     startSocial()
     /* 淘汰赛表：和上面两套都分开（它跨球群，见 supabase/032） */
     startTournamentSync(session.user.id)
+    /* 金币账本：读余额、补结离线时打完的场次（见 lib/wallet.ts） */
+    void startWallet(session.user.id)
   } else {
     stopSync()
     stopSocial()
     stopTournamentSync()
+    stopWallet()
   }
 }
 

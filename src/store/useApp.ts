@@ -14,6 +14,7 @@ import {
   type Progress,
 } from '@/lib/avatar'
 import { stateOf } from '@/lib/region'
+import { settleMatch } from '@/lib/wallet'
 import {
   DEFAULT_RULES,
   type EndCondition,
@@ -718,9 +719,20 @@ export const useApp = create<AppState>()(
       },
 
       updateMatch(id, patch) {
+        const before = get().matches.find((m) => m.id === id)
         set((s) => ({
           matches: s.matches.map((m) => (m.id === id ? { ...m, ...patch } : m)),
         }))
+        /*
+         * 打完、作废、恢复这三种变化会动金币账 —— 让服务端结一次。
+         * 只在**这一下**真的跨过那条线时叫：每点一分都叫一次是白烧请求。
+         * 同步拉下来的别人的改动走的是 set，不经过这里。
+         */
+        const after = get().matches.find((m) => m.id === id)
+        if (!before || !after) return
+        const ended = before.status !== 'done' && after.status === 'done'
+        const voidFlipped = (before.voidedAt != null) !== (after.voidedAt != null)
+        if (ended || voidFlipped) void settleMatch(id)
       },
 
       replaceMatch(match) {
@@ -730,7 +742,10 @@ export const useApp = create<AppState>()(
       },
 
       deleteMatch(id) {
+        const was = get().matches.find((m) => m.id === id)
         set((s) => ({ matches: s.matches.filter((m) => m.id !== id) }))
+        // 打完的比赛被删了，服务端要把它记过的钱冲掉。没打完的没记过账
+        if (was?.status === 'done') void settleMatch(id)
       },
 
       setAvatarSex(playerId, sex) {

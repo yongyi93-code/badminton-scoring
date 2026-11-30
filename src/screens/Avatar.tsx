@@ -1,6 +1,7 @@
 import { lang, pick, useT } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { avatarOf, playerMap, useApp } from '@/store/useApp'
+import { useCoinBalance } from '@/store/useWallet'
 import { useNav } from '@/store/useNav'
 import {
   Body,
@@ -72,7 +73,8 @@ export function Avatar({ playerId }: { playerId: string }) {
 
   const progress = useMemo(() => progressOf(playerId, matches), [playerId, matches])
   const { wins, losses, mmr, coins, level } = progress
-  const balance = balanceOf(avatar, coins)
+  /* 登录了且是自己的号：金币看钱包；否则还是本地算的那个数 */
+  const balance = useCoinBalance(player?.ownerId, balanceOf(avatar, coins))
   const stage = stageOf(level)
   const upcoming = nextStage(level)
 

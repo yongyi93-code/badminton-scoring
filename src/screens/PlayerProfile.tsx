@@ -1,6 +1,7 @@
 import { useT } from '@/lib/i18n'
 import { useMemo } from 'react'
 import { avatarOf, playerMap, useApp } from '@/store/useApp'
+import { useCoinBalance } from '@/store/useWallet'
 import { useNav } from '@/store/useNav'
 import {
   Body,
@@ -67,6 +68,11 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
 
   const names = useMemo(() => playerMap(players), [players])
   const player = names.get(playerId)
+  /* 登录了且是自己的号：金币看钱包；否则还是本地算的那个数 */
+  const coinBalance = useCoinBalance(
+    player?.ownerId,
+    balanceOf(avatar, avatarProgress.coins),
+  )
 
   const mine = useMemo(
     () => decidedMatches(matches).filter((m) => sideOf(m, playerId) !== null),
@@ -223,7 +229,7 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
                   <RankChip level={level} />
                   <span className="tnum text-sm text-ink-500">
                     MMR {avatarProgress.mmr} · {t('金币', 'Coins')}{' '}
-                    {balanceOf(avatar, avatarProgress.coins)}
+                    {coinBalance}
                   </span>
                 </div>
               ) : (
