@@ -208,6 +208,69 @@ describe('033-wallet.sql', () => {
     }
   })
 
+  /*
+   * wallet_debit：出钱（加注输、冲掉一笔赢的）都走它，扣到 0 为止。
+   * 和 wallet_spend 同一把锁，所以「同时花钱 + 同时被扣」也排队，
+   * 余额不会被两边各读一次旧值扣成负数。
+   */
+  it('wallet_debit：security definer、同一把锁、扣到 0 为止、只有 service_role 能跑', () => {
+    const m = sql.match(
+      /create or replace function public\.wallet_debit\(([\s\S]*?)\)\s*returns (\w+)[\s\S]*?\$\$([\s\S]*?)\$\$/i,
+    )
+    expect(m, 'wallet_debit 不在').not.toBeNull()
+    const params = m![1].replace(/\s+/g, ' ').toLowerCase()
+    expect(params).toMatch(/p_uid uuid, p_amount integer, p_source text, p_ref text, p_note jsonb/)
+    expect(m![2].toLowerCase()).toBe('integer')
+    const fn = m![3].replace(/\s+/g, ' ').toLowerCase()
+
+    const head = statements.find((s) =>
+      s.startsWith('create or replace function public.wallet_debit'),
+    )!
+    expect(head).toContain('security definer')
+    expect(head).toMatch(/set search_path = (public|'')/)
+
+    // 先锁，再看 ref 用没用过，再读余额，再写；写的是 -least(要扣的, 余额)
+    const at = (re: RegExp) => fn.search(re)
+    const iLock = at(/pg_advisory_xact_lock\(hashtext\(p_uid::text\)\)/)
+    const iDup = at(/from public\.wallet_entries where source = p_source and ref = p_ref/)
+    const iSum = at(/sum\(amount\)/)
+    const iLeast = at(/least\(p_amount/)
+    const iIns = at(/insert into public\.wallet_entries/)
+    expect(iLock).toBeGreaterThanOrEqual(0)
+    expect(iLock).toBeLessThan(iDup)
+    expect(iDup).toBeLessThan(iSum)
+    expect(iSum).toBeLessThan(iLeast)
+    expect(iLeast).toBeLessThan(iIns)
+    expect(at(/return /)).toBeGreaterThan(iLock)
+    // 0 就不写；写的时候撞同一个 ref 什么都不做
+    expect(fn).toMatch(/if take <= 0 then return 0/)
+    expect(fn).toContain('values (p_uid, -take, p_source, p_ref, p_note)')
+    expect(fn).toContain('on conflict (source, ref) do nothing')
+    // 余额本身是负的（不该有，但万一）也不会扣出负数
+    expect(fn).toMatch(/least\(p_amount, greatest\(bal, 0\)\)/)
+
+    const sig = 'public.wallet_debit(uuid, integer, text, text, jsonb)'
+    expect(statements).toContain(`revoke all on function ${sig} from public`)
+    expect(statements).toContain(`revoke all on function ${sig} from anon, authenticated`)
+    expect(statements).toContain(`grant execute on function ${sig} to service_role`)
+    for (const s of statements.filter(
+      (x) => x.startsWith('grant execute') && x.includes('wallet_debit'),
+    )) {
+      expect(s).toMatch(/ to service_role$/)
+    }
+  })
+
+  /*
+   * wallet-settle 要往 errors 写「恢复之后又作废」。015 只给了
+   * service_role select；这里补 insert，而且 errors 不在（没跑过 015）
+   * 也不能让整个文件跑不下去。
+   */
+  it('service_role 能往 errors 写一条，且 errors 不在也不报错', () => {
+    const body = bodies.find((b) => /grant insert on public\.errors to service_role/i.test(b))
+    expect(body, 'errors 的 grant 不在').toBeDefined()
+    expect(body!).toMatch(/to_regclass\('public\.errors'\) is not null/i)
+  })
+
   it('可以重复跑：建表 if not exists，函数 create or replace，策略先 drop', () => {
     for (const s of statements) {
       if (s.startsWith('create table')) expect(s).toContain('if not exists')

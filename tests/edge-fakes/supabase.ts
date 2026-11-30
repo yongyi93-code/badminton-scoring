@@ -3,7 +3,8 @@
  *
  * 只支持那几个 Edge Function 真正用到的东西：select + eq +
  * filter(data->>x) + in + maybeSingle / limit / delete、按 head 数条数、
- * storage.remove，外加 auth.getUser。
+ * insert、upsert（只认 ignoreDuplicates，也就是 on conflict do nothing）、
+ * rpc（实现由用例自己摆进 fake.rpcs）、storage.remove，外加 auth.getUser。
  *
  * 做成假的而不是连真库，是因为这些测试要钉的是**函数自己的判断**
  * （谁调得动、删了 0 行算不算成功），不是查询对不对 —— 而那正好是
@@ -40,6 +41,13 @@ export const fake = {
    * 没有这个开关就没法把那件事钉成一条测试。
    */
   undeletable: new Set<string>(),
+  /**
+   * 数据库函数：名字 → 它做的事（直接改 fake.db，返回 data）。
+   *
+   * 由用例自己摆，因为真正的规矩在 SQL 里；这里只是让函数那一侧
+   * 「调了什么、拿回什么」跑得通。
+   */
+  rpcs: {} as Record<string, (args: Record<string, unknown>) => unknown>,
 }
 
 export function createClient(_url: string, _key: string) {
@@ -49,6 +57,8 @@ export function createClient(_url: string, _key: string) {
     const filters: [string, unknown][] = []
     let deleting = false
     let headCount = false
+    let inserting: Row[] | null = null
+    let conflictCols: string[] | null = null
 
     const all = () => fake.views[table]?.() ?? fake.db[table] ?? []
     const rows = () =>
@@ -70,7 +80,27 @@ export function createClient(_url: string, _key: string) {
       return hit
     }
 
+    /*
+     * 写入。给了 conflictCols 就是 on conflict (…) do nothing：撞上已有的
+     * 那几行跳过，**只返回真插进去的** —— PostgREST 带 ignore-duplicates
+     * 时也是这样，函数靠它知道「这一次到底记了哪几行」。
+     */
+    const runInsert = (input: Row[]) => {
+      const table_ = (fake.db[table] ??= [])
+      const added: Row[] = []
+      for (const r of input) {
+        const dup =
+          conflictCols !== null &&
+          table_.some((x) => conflictCols!.every((c) => x[c] === r[c]))
+        if (dup) continue
+        table_.push({ ...r })
+        added.push({ ...r })
+      }
+      return added
+    }
+
     const settle = () => {
+      if (inserting) return { data: runInsert(inserting), error: null }
       if (deleting) return { data: runDelete(), error: null }
       if (headCount) return { data: null, error: null, count: rows().length }
       return { data: rows(), error: null }
@@ -100,6 +130,16 @@ export function createClient(_url: string, _key: string) {
         deleting = true
         return api
       },
+      insert: (input: Row | Row[]) => {
+        inserting = Array.isArray(input) ? input : [input]
+        return api
+      },
+      upsert: (input: Row | Row[], opts?: { onConflict?: string; ignoreDuplicates?: boolean }) => {
+        if (!opts?.ignoreDuplicates) throw new Error('假 client 只支持 ignoreDuplicates 的 upsert')
+        inserting = Array.isArray(input) ? input : [input]
+        conflictCols = (opts.onConflict ?? '').split(',').map((c) => c.trim())
+        return api
+      },
       then: (res: (x: unknown) => unknown) => Promise.resolve(settle()).then(res),
     }
     return api
@@ -107,6 +147,11 @@ export function createClient(_url: string, _key: string) {
 
   return {
     from: mk,
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      const fn = fake.rpcs[name]
+      if (!fn) return { data: null, error: { message: `no function ${name}` } }
+      return { data: fn(args), error: null }
+    },
     storage: {
       from: (_bucket: string) => ({
         remove: async (paths: string[]) => {

@@ -56,6 +56,24 @@
 --     （调用方重试是安全的）；ref 被别人或别的金额用过：报错
 --   · security definer + 固定 search_path，所以只能 service_role 能跑；
 --     Postgres 新建函数默认谁都能 execute，下面紧跟着 revoke
+--
+-- -------------------------------------------------------------------
+-- 四、wallet_debit：被扣钱也必须原子，而且扣到 0 为止
+--
+-- 加注输了扣 60、一场赢的被作废要冲回去 —— 这些负数不是本人点的，
+-- 余额可能早就不够了。规矩是「余额永远不低于 0」（和 App 里一直以来的
+-- max(0, …) 一样），所以真扣的是 min(要扣的, 余额)，0 就一行都不写。
+--
+-- 和 wallet_spend 拿**同一把锁**：同一个人一边花钱一边被扣，两边排队，
+-- 不会各读一次旧余额、一起扣成负数。
+--
+--   · ref 已经有了：返回 0，不重复扣（wallet-settle 重试是安全的）
+--   · 返回真扣掉的数；调用方靠它知道这一次到底写没写
+--   · 正数（进钱）不走这里，直接 insert … on conflict do nothing
+--
+-- 文件最后还给 service_role 补了 errors 的 insert（015 只给了 select）：
+-- wallet-settle 碰到「恢复之后又作废」要在那里留一条。errors 不在
+-- （没跑过 015）就跳过，不让这个文件因此跑不下去。
 -- ===================================================================
 
 -- -------------------------------------------------------------------
@@ -267,3 +285,72 @@ $$;
 revoke all on function public.wallet_spend(uuid, integer, text, jsonb) from public;
 revoke all on function public.wallet_spend(uuid, integer, text, jsonb) from anon, authenticated;
 grant execute on function public.wallet_spend(uuid, integer, text, jsonb) to service_role;
+
+-- -------------------------------------------------------------------
+-- 八、被扣钱（扣到 0 为止）
+-- -------------------------------------------------------------------
+create or replace function public.wallet_debit(
+  p_uid uuid,
+  p_amount integer,
+  p_source text,
+  p_ref text,
+  p_note jsonb
+)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  bal bigint;
+  take integer;
+  n integer;
+begin
+  if p_amount is null or p_amount <= 0 then
+    raise exception 'wallet_debit: amount must be positive';
+  end if;
+
+  -- 和 wallet_spend 同一把锁：同一个人的花钱和被扣排成一队
+  perform pg_advisory_xact_lock(hashtext(p_uid::text));
+
+  -- 这一笔已经记过（重试）：不再扣
+  if exists (
+    select 1 from public.wallet_entries
+    where source = p_source and ref = p_ref
+  ) then
+    return 0;
+  end if;
+
+  select coalesce(sum(amount), 0) into bal
+  from public.wallet_entries
+  where uid = p_uid;
+
+  -- 扣到 0 为止；余额万一是负的也不再往下扣
+  take := least(p_amount, greatest(bal, 0));
+  if take <= 0 then return 0; end if;
+
+  insert into public.wallet_entries (uid, amount, source, ref, note)
+  values (p_uid, -take, p_source, p_ref, p_note)
+  on conflict (source, ref) do nothing;
+
+  get diagnostics n = row_count;
+  if n = 0 then
+    return 0;
+  end if;
+  return take;
+end;
+$$;
+
+revoke all on function public.wallet_debit(uuid, integer, text, text, jsonb) from public;
+revoke all on function public.wallet_debit(uuid, integer, text, text, jsonb) from anon, authenticated;
+grant execute on function public.wallet_debit(uuid, integer, text, text, jsonb) to service_role;
+
+-- -------------------------------------------------------------------
+-- 九、wallet-settle 往 errors 留言（015 没跑过就跳过）
+-- -------------------------------------------------------------------
+do $$
+begin
+  if to_regclass('public.errors') is not null then
+    grant insert on public.errors to service_role;
+  end if;
+end $$;
