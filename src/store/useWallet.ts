@@ -1,12 +1,16 @@
 import { create } from 'zustand'
 import { useApp } from '@/store/useApp'
+import { itemById } from '@/lib/avatar'
 import {
+  buyFromWallet,
   CATCH_UP_CAP,
   fetchBalance,
   fetchMyEntries,
+  fetchOwnedItems,
   setSettledHook,
   settleMatch,
   unsettledMatchIds,
+  type BuyResult,
 } from '@/lib/wallet'
 
 /* ------------------------------------------------------------------ *
@@ -48,6 +52,44 @@ export function useCoinBalance(ownerId: string | null | undefined, local: number
   return uid && ownerId === uid && balance !== null ? balance : local
 }
 
+/**
+ * 从钱包买一件给这个球员。
+ *
+ * 买到了：放进衣柜、直接穿上（和以前本地买一样省一步），本地的 spent
+ * 不动 —— 钱是服务端扣的。再读一次余额（钱不够时也读）。
+ * 服务端说「已经有了」：那它在 owned_items 里，衣柜里也该有，补上。
+ * 别的原因原样交回界面去显示。
+ */
+export async function buyWithWallet(playerId: string, itemId: string): Promise<BuyResult> {
+  const res = await buyFromWallet(itemId, playerId)
+  if (res.ok || res.reason === 'owned') {
+    const { grantItems, equipItem } = useApp.getState()
+    grantItems(playerId, [itemId])
+    const item = itemById(itemId)
+    if (res.ok && item) equipItem(playerId, item.slot, itemId)
+  }
+  /* 钱不够也读一次：界面上那个数可能是旧的，「还差多少」要按真的算 */
+  if (res.ok || res.reason === 'money') await refresh()
+  return res
+}
+
+/**
+ * 把 owned_items 并进各个球员的衣柜。
+ *
+ * 买东西时服务端也会写衣柜，但那一下在扣钱之后、可能没写上；
+ * owned_items 才是「买了」的准数。办公室的东西（player_id 为空）不管。
+ */
+async function mergeOwned(uid: string): Promise<void> {
+  const rows = await fetchOwnedItems()
+  if (walletStore.getState().uid !== uid) return
+  const byPlayer = new Map<string, string[]>()
+  for (const r of rows ?? []) {
+    if (r.player_id) byPlayer.set(r.player_id, [...(byPlayer.get(r.player_id) ?? []), r.item_id])
+  }
+  const { grantItems } = useApp.getState()
+  for (const [pid, ids] of byPlayer) grantItems(pid, ids)
+}
+
 /** 已经为哪个账号启动过。令牌刷新等认证事件会反复进 follow，别每次都补结 */
 let startedFor: string | null = null
 
@@ -58,6 +100,7 @@ export async function startWallet(uid: string): Promise<void> {
   setSettledHook(() => void refresh())
   walletStore.setState({ uid, balance: null })
   await refresh()
+  await mergeOwned(uid)
   const { refs, firstAt } = await fetchMyEntries()
   // 一笔流水都没有：钱包可能还没开张，服务端本来也不会记，不用白跑
   if (firstAt === null) return

@@ -298,6 +298,11 @@ type AppState = {
   setAvatarSkin: (playerId: string, skin: number) => void
   /** 买下道具并扣金币。买不起 / 段位不够 / 已拥有都返回 false，不改动任何东西 */
   buyItem: (playerId: string, itemId: string, progress: Progress) => boolean
+  /**
+   * 把钱包那边已经买下（扣过钱）的东西放进衣柜。不扣 spent、不穿上 ——
+   * 钱在服务端扣过了。没有这个角色就什么都不做
+   */
+  grantItems: (playerId: string, itemIds: string[]) => void
   /** 戴上或脱下某个槽位的装备，itemId 传 null 表示脱下 */
   equipItem: (playerId: string, slot: AvatarSlot, itemId: string | null) => void
 
@@ -809,6 +814,18 @@ export const useApp = create<AppState>()(
           ),
         }))
         return true
+      },
+
+      grantItems(playerId, itemIds) {
+        set((s) => {
+          const a = s.avatars.find((p) => p.playerId === playerId)
+          if (!a || itemIds.every((id) => a.owned.includes(id))) return s
+          return {
+            avatars: s.avatars.map((p) =>
+              p === a ? { ...p, owned: [...new Set([...p.owned, ...itemIds])] } : p,
+            ),
+          }
+        })
       },
 
       equipItem(playerId, slot, itemId) {

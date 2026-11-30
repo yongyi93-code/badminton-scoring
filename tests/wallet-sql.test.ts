@@ -261,6 +261,66 @@ describe('033-wallet.sql', () => {
   })
 
   /*
+   * wallet_buy：扣钱和记「买了」必须是同一个事务。
+   *
+   * 分成两次调用的话，扣完钱、记「买了」之前函数一挂，钱就没了、东西也没有。
+   * 所以一个函数里做完：先锁（和花钱、被扣同一把），再看买过没有，
+   * 再看钱够不够，最后两行一起写。
+   */
+  it('wallet_buy：同一把锁 → 买过没有 → 钱够不够 → 扣钱和记已买一起写；只有 service_role 能跑', () => {
+    const m = sql.match(
+      /create or replace function public\.wallet_buy\(([\s\S]*?)\)\s*returns (\w+)[\s\S]*?\$\$([\s\S]*?)\$\$/i,
+    )
+    expect(m, 'wallet_buy 不在').not.toBeNull()
+    const params = m![1].replace(/\s+/g, ' ').trim().toLowerCase()
+    expect(params).toBe('p_uid uuid, p_item text, p_player text, p_price integer, p_ref text')
+    expect(m![2].toLowerCase()).toBe('text')
+    const fn = m![3].replace(/\s+/g, ' ').toLowerCase()
+
+    const head = statements.find((s) =>
+      s.startsWith('create or replace function public.wallet_buy'),
+    )!
+    expect(head).toContain('security definer')
+    expect(head).toMatch(/set search_path = (public|'')/)
+
+    const at = (re: RegExp) => fn.search(re)
+    const iLock = at(/pg_advisory_xact_lock\(hashtext\(p_uid::text\)\)/)
+    const iOwned = at(/from public\.owned_items/)
+    const iRetOwned = at(/return 'owned'/)
+    const iSum = at(/sum\(amount\)/)
+    const iRetMoney = at(/return 'money'/)
+    const iSpend = at(/insert into public\.wallet_entries/)
+    const iOwn = at(/insert into public\.owned_items/)
+    const iOk = at(/return 'ok'/)
+    expect(iLock).toBeGreaterThanOrEqual(0)
+    expect(iLock).toBeLessThan(iOwned)
+    expect(iOwned).toBeLessThan(iRetOwned)
+    expect(iRetOwned).toBeLessThan(iSum)
+    expect(iSum).toBeLessThan(iRetMoney)
+    expect(iRetMoney).toBeLessThan(iSpend)
+    expect(iSpend).toBeLessThan(iOwn)
+    expect(iOwn).toBeLessThan(iOk)
+    // 第一个 return 在锁之后
+    expect(at(/return /)).toBeGreaterThan(iLock)
+    // 「买过没有」要认 player_id 是空的那种（办公室的东西）
+    expect(fn).toContain('player_id is not distinct from p_player')
+    expect(fn).toContain("values (p_uid, -p_price, 'spend_shop', p_ref,")
+    expect(fn).toContain('values (p_uid, p_item, p_player)')
+    // 价钱不是正数直接报错，不能「买」出钱来
+    expect(fn).toMatch(/if p_price is null or p_price <= 0 then raise exception/)
+
+    const sig = 'public.wallet_buy(uuid, text, text, integer, text)'
+    expect(statements).toContain(`revoke all on function ${sig} from public`)
+    expect(statements).toContain(`revoke all on function ${sig} from anon, authenticated`)
+    expect(statements).toContain(`grant execute on function ${sig} to service_role`)
+    for (const s of statements.filter(
+      (x) => x.startsWith('grant execute') && x.includes('wallet_buy'),
+    )) {
+      expect(s).toMatch(/ to service_role$/)
+    }
+  })
+
+  /*
    * wallet-settle 要往 errors 写「恢复之后又作废」。015 只给了
    * service_role select；这里补 insert，而且 errors 不在（没跑过 015）
    * 也不能让整个文件跑不下去。

@@ -3,7 +3,7 @@
  *
  * 只支持那几个 Edge Function 真正用到的东西：select + eq +
  * filter(列->>x) + in + order / range + maybeSingle / limit / delete、按 head 数条数、
- * insert、upsert（只认 ignoreDuplicates，也就是 on conflict do nothing）、
+ * insert、update、upsert（只认 ignoreDuplicates，也就是 on conflict do nothing）、
  * rpc（实现由用例自己摆进 fake.rpcs）、storage.remove，外加 auth.getUser。
  *
  * 做成假的而不是连真库，是因为这些测试要钉的是**函数自己的判断**
@@ -53,6 +53,8 @@ export const fake = {
    * 「调了什么、拿回什么」跑得通。
    */
   rpcs: {} as Record<string, (args: Record<string, unknown>) => unknown>,
+  /** 让 update 报错（一行都不改），模拟「钱扣了之后那一下写失败」 */
+  updateError: null as string | null,
 }
 
 export function createClient(_url: string, _key: string) {
@@ -65,6 +67,7 @@ export function createClient(_url: string, _key: string) {
     let span: [number, number] | null = null
     let headCount = false
     let inserting: Row[] | null = null
+    let patch: Row | null = null
     let conflictCols: string[] | null = null
 
     const all = () => fake.views[table]?.() ?? fake.db[table] ?? []
@@ -106,8 +109,16 @@ export function createClient(_url: string, _key: string) {
       return added
     }
 
+    const runUpdate = (p: Row) => {
+      if (fake.updateError) return { data: null, error: { message: fake.updateError } }
+      const hit = rows()
+      for (const r of hit) Object.assign(r, p)
+      return { data: hit, error: null }
+    }
+
     const settle = () => {
       if (inserting) return { data: runInsert(inserting), error: null }
+      if (patch) return runUpdate(patch)
       if (deleting) return { data: runDelete(), error: null }
       if (headCount) return { data: null, error: null, count: rows().length }
       let out = rows()
@@ -154,6 +165,10 @@ export function createClient(_url: string, _key: string) {
       },
       insert: (input: Row | Row[]) => {
         inserting = Array.isArray(input) ? input : [input]
+        return api
+      },
+      update: (p: Row) => {
+        patch = p
         return api
       },
       upsert: (input: Row | Row[], opts?: { onConflict?: string; ignoreDuplicates?: boolean }) => {

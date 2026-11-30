@@ -20,5 +20,5 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "tests", "vite.config.ts", "supabase/functions/_shared"]
+  "include": ["src", "tests", "vite.config.ts", "supabase/functions/_shared/coins.ts"]
 }

@@ -4,16 +4,20 @@ import type { Match } from '@/types'
 const settle = vi.hoisted(() => vi.fn())
 const fetchBalance = vi.hoisted(() => vi.fn())
 const fetchMyEntries = vi.hoisted(() => vi.fn())
+const buyFromWallet = vi.hoisted(() => vi.fn())
+const fetchOwnedItems = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/wallet', async (orig) => ({
   ...(await orig<typeof import('@/lib/wallet')>()),
   settleMatch: settle,
   fetchBalance,
   fetchMyEntries,
+  buyFromWallet,
+  fetchOwnedItems,
 }))
 
 import { unsettledMatchIds } from '@/lib/wallet'
 import { useApp } from '@/store/useApp'
-import { startWallet, stopWallet, walletStore } from '@/store/useWallet'
+import { buyWithWallet, startWallet, stopWallet, walletStore } from '@/store/useWallet'
 
 const match = (patch: Partial<Match> = {}): Match => ({
   id: 'm1',
@@ -131,7 +135,32 @@ describe('钱包启动', () => {
     settle.mockReset()
     fetchBalance.mockReset()
     fetchMyEntries.mockReset()
+    fetchOwnedItems.mockReset()
+    fetchOwnedItems.mockResolvedValue([])
     useApp.getState().resetAll()
+  })
+
+  /*
+   * 买东西以后只记在 owned_items、没写进角色衣柜（服务端那一下失败了）：
+   * 启动时把 owned_items 并进衣柜，换装页才认得。只加，不扣钱，不穿上。
+   */
+  it('启动时把 owned_items 并进角色衣柜（只加不扣）', async () => {
+    fetchBalance.mockResolvedValue(10)
+    fetchMyEntries.mockResolvedValue({ refs: new Set(), firstAt: null })
+    const p = useApp.getState().addPlayer('我', 'M')
+    useApp.getState().setAvatarSex(p.id, 'm')
+    fetchOwnedItems.mockResolvedValue([
+      { item_id: 'jersey', player_id: p.id },
+      { item_id: 'racket-blue', player_id: 'someone-else' },
+      { item_id: 'desk', player_id: null },
+    ])
+    await startWallet('u1')
+    const a = useApp.getState().avatars.find((x) => x.playerId === p.id)!
+    expect(a.owned).toContain('jersey')
+    expect(a.owned).not.toContain('racket-blue')
+    expect(a.spent).toBe(0)
+    expect(a.equipped.outfit).toBe('tee')
+    expect(useApp.getState().avatars).toHaveLength(1)
   })
 
   it('同一个账号反复进来，只补结一次', async () => {
@@ -172,5 +201,56 @@ describe('钱包启动', () => {
     settle.mockImplementation(async () => stopWallet())
     await startWallet('u1')
     expect(settle).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('商店：从钱包买', () => {
+  beforeEach(() => {
+    stopWallet()
+    buyFromWallet.mockReset()
+    fetchBalance.mockReset()
+    fetchBalance.mockResolvedValue(500)
+    useApp.getState().resetAll()
+  })
+
+  const me = () => {
+    const p = useApp.getState().addPlayer('我', 'M')
+    useApp.getState().setAvatarSex(p.id, 'm')
+    walletStore.setState({ uid: 'u1', balance: 500 })
+    return p.id
+  }
+  const avatarOf = (id: string) => useApp.getState().avatars.find((x) => x.playerId === id)!
+
+  it('买到：衣柜里有了、穿上了、本地不再扣 spent，余额重新读', async () => {
+    const id = me()
+    buyFromWallet.mockResolvedValue({ ok: true, balance: 410 })
+    fetchBalance.mockResolvedValue(410)
+    expect(await buyWithWallet(id, 'jersey')).toEqual({ ok: true, balance: 410 })
+    expect(buyFromWallet).toHaveBeenCalledWith('jersey', id)
+    const a = avatarOf(id)
+    expect(a.owned).toContain('jersey')
+    expect(a.equipped.outfit).toBe('jersey')
+    expect(a.spent).toBe(0)
+    expect(fetchBalance).toHaveBeenCalled()
+    expect(walletStore.getState().balance).toBe(410)
+  })
+
+  it('钱不够 / 段位不够：什么都不改，把原因交回去', async () => {
+    const id = me()
+    const before = avatarOf(id)
+    buyFromWallet.mockResolvedValue({ ok: false, reason: 'money' })
+    expect(await buyWithWallet(id, 'jersey')).toEqual({ ok: false, reason: 'money' })
+    buyFromWallet.mockResolvedValue({ ok: false, reason: 'level' })
+    expect(await buyWithWallet(id, 'elite')).toEqual({ ok: false, reason: 'level' })
+    expect(avatarOf(id)).toEqual(before)
+  })
+
+  /* 服务端说已经有了：说明 owned_items 里有，本地衣柜也该有 */
+  it('服务端说已经有了：并进衣柜', async () => {
+    const id = me()
+    buyFromWallet.mockResolvedValue({ ok: false, reason: 'owned' })
+    await buyWithWallet(id, 'jersey')
+    expect(avatarOf(id).owned).toContain('jersey')
+    expect(avatarOf(id).spent).toBe(0)
   })
 })

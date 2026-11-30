@@ -124,3 +124,71 @@ function summarize(rows: { ref: string; created_at: string }[]): {
   }
   return { refs: new Set(rows.map((r) => r.ref)), firstAt }
 }
+
+/* ------------------------------------------------------------------ *
+ * 商店：从钱包买（wallet-buy）
+ *
+ * 价钱、段位、钱够不够全由服务端定 —— 这边只把「买哪件、给谁买」
+ * 送上去，再把它说的原因交回界面。
+ * ------------------------------------------------------------------ */
+
+export type BuyFail = 'money' | 'level' | 'owned' | 'not-yours' | 'item' | 'error'
+export type BuyResult = { ok: true; balance: number | null } | { ok: false; reason: BuyFail }
+
+const KNOWN: BuyFail[] = ['money', 'level', 'owned', 'not-yours', 'item']
+
+/**
+ * 非 2xx 的时候 supabase-js 的 error.message 永远是一句没用的
+ * 「non-2xx status code」，真正的原因在响应体的 error 里（同 account.ts）。
+ */
+async function buyFailOf(error: unknown): Promise<BuyFail | null> {
+  const ctx = (error as { context?: unknown } | null)?.context
+  if (!(ctx instanceof Response)) return null
+  try {
+    const said = ((await ctx.json()) as { error?: unknown })?.error
+    return KNOWN.find((k) => k === said) ?? null
+  } catch {
+    return null
+  }
+}
+
+export async function buyFromWallet(itemId: string, playerId: string): Promise<BuyResult> {
+  try {
+    const supabase = await cloud()
+    if (!supabase) return { ok: false, reason: 'error' }
+    /*
+     * 服务端要回数据库看这个球员是不是你的、角色衣柜里有什么，
+     * 所以先把本机还没推上去的推完（刚建的角色就是这种）
+     */
+    const { flushNow } = await import('@/lib/sync')
+    await flushNow()
+    const { data, error } = await supabase.functions.invoke('wallet-buy', {
+      body: { itemId, playerId },
+    })
+    if (error) {
+      const reason = await buyFailOf(error)
+      if (reason) return { ok: false, reason }
+      throw error
+    }
+    const balance = (data as { balance?: unknown } | null)?.balance
+    return { ok: true, balance: typeof balance === 'number' ? balance : null }
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e))
+    const { report } = await import('@/lib/errorlog')
+    void report(`wallet-buy: ${err.message}`, err.stack ?? '')
+    return { ok: false, reason: 'error' }
+  }
+}
+
+/** 我买过的东西（owned_items）。读不到当没有 —— 衣柜里本来的照样在 */
+export async function fetchOwnedItems(): Promise<{ item_id: string; player_id: string | null }[]> {
+  try {
+    const supabase = await cloud()
+    if (!supabase) return []
+    const { data, error } = await supabase.from('owned_items').select('item_id, player_id')
+    if (error || !data) return []
+    return data as { item_id: string; player_id: string | null }[]
+  } catch {
+    return []
+  }
+}

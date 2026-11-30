@@ -25,7 +25,7 @@
 --   rally_match        <matchId>:<playerId>，作废是 …:void，恢复是 …:unvoid
 --   opening_balance    opening:<playerId>
 --   office_sale / office_convert / office_commission   办公室那边的事件
---   spend_shop         买东西（由 wallet_spend 写）
+--   spend_shop         买东西（由 wallet_buy 写，见第十节；wallet_spend 也写它）
 -- unique (source, ref) 让同一笔重放时撞唯一键，而不是记两遍。
 --
 -- -------------------------------------------------------------------
@@ -354,3 +354,73 @@ begin
     grant insert on public.errors to service_role;
   end if;
 end $$;
+
+-- -------------------------------------------------------------------
+-- 十、买东西：扣钱和记「买了」在同一个事务里
+--
+-- 分成 wallet_spend + 再 insert owned_items 两次调用的话，中间一断
+-- （函数超时、网络抖一下），钱扣了、东西没记上 —— 钱就这么丢了。
+-- 所以 wallet-buy 只调这一个函数：
+--
+--   锁（和 wallet_spend / wallet_debit 同一把）
+--   → 买过没有（owned_items）            买过了返回 'owned'，不扣
+--   → 钱够不够                            不够返回 'money'，不写
+--   → 扣钱那一行 + 已买那一行一起写        返回 'ok'
+--
+-- 两行要么一起在、要么一起不在。价钱、段位、球员是不是你的，
+-- 由 wallet-buy 在调这个之前查（它读 shop_catalog，这里只管钱和清单）。
+-- ref 是 <uid>:<itemId>:<playerId 或空>，撞上账本的 unique (source, ref)
+-- 会报错回滚，不会悄悄记两遍。
+-- -------------------------------------------------------------------
+create or replace function public.wallet_buy(
+  p_uid uuid,
+  p_item text,
+  p_player text,
+  p_price integer,
+  p_ref text
+)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  bal bigint;
+begin
+  if p_price is null or p_price <= 0 then
+    raise exception 'wallet_buy: price must be positive';
+  end if;
+
+  -- 同一个人的花钱、被扣、买东西排成一队
+  perform pg_advisory_xact_lock(hashtext(p_uid::text));
+
+  -- 办公室的东西 player_id 是空，所以用 is not distinct from（= 认不出空）
+  if exists (
+    select 1 from public.owned_items
+    where uid = p_uid and item_id = p_item and player_id is not distinct from p_player
+  ) then
+    return 'owned';
+  end if;
+
+  select coalesce(sum(amount), 0) into bal
+  from public.wallet_entries
+  where uid = p_uid;
+
+  if bal < p_price then
+    return 'money';
+  end if;
+
+  insert into public.wallet_entries (uid, amount, source, ref, note)
+  values (p_uid, -p_price, 'spend_shop', p_ref,
+          jsonb_build_object('item', p_item, 'player', p_player));
+
+  insert into public.owned_items (uid, item_id, player_id)
+  values (p_uid, p_item, p_player);
+
+  return 'ok';
+end;
+$$;
+
+revoke all on function public.wallet_buy(uuid, text, text, integer, text) from public;
+revoke all on function public.wallet_buy(uuid, text, text, integer, text) from anon, authenticated;
+grant execute on function public.wallet_buy(uuid, text, text, integer, text) to service_role;

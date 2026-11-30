@@ -46,103 +46,17 @@
  *   球员没有 ownerId                  没有账号可记
  * ------------------------------------------------------------------ */
 
-import { createClient } from 'npm:@supabase/supabase-js@2'
 import { replayMatches, voided, type Match } from '../_shared/coins.ts'
-
-const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
-
-const describe = (e: unknown): string =>
-  e instanceof Error ? (e.stack ?? e.message) : JSON.stringify(e)
-
-/* ------------------------------------------------------------------ *
- * 找一把真的能写账本的钥匙
- *
- * 和 delete-me 那一段同源：老项目注入 SUPABASE_SERVICE_ROLE_KEY，
- * 新项目注入 SUPABASE_SECRET_KEYS，可能两个都在而老的已停用。不猜，全试。
- *
- * 探针是 wallet_config：033 把它对 anon / authenticated 的表权限整个
- * revoke 掉了，拿错钥匙去读是**报错**（permission denied），不是
- * RLS 那种「返回空数组、不报错」—— 所以这一下读通了，才真说明手上
- * 是 service_role。顺带它也是这个函数第一个要读的表。
- * ------------------------------------------------------------------ */
-
-function candidateKeys(): { name: string; key: string }[] {
-  const out: { name: string; key: string }[] = []
-  const seen = new Set<string>()
-  const add = (name: string, key: unknown) => {
-    if (typeof key !== 'string' || !key || seen.has(key)) return
-    seen.add(key)
-    out.push({ name, key })
-  }
-
-  add('SERVICE_ROLE_KEY', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'))
-
-  const raw = Deno.env.get('SUPABASE_SECRET_KEYS')?.trim()
-  if (raw) {
-    if (raw.startsWith('{') || raw.startsWith('[')) {
-      try {
-        const parsed = JSON.parse(raw)
-        const values: unknown[] = Array.isArray(parsed) ? parsed : Object.values(parsed)
-        values.forEach((it, i) => {
-          const k =
-            typeof it === 'string'
-              ? it
-              : ((it as Record<string, unknown> | null)?.api_key ??
-                 (it as Record<string, unknown> | null)?.key ??
-                 (it as Record<string, unknown> | null)?.secret)
-          add(`SECRET_KEYS[${i}]`, k)
-        })
-      } catch (e) {
-        console.error('SECRET_KEYS 解析不了:', describe(e))
-      }
-    } else {
-      raw.split(',').forEach((k, i) => add(`SECRET_KEYS[${i}]`, k.trim()))
-    }
-  }
-  return out
-}
-
-let cached: ReturnType<typeof createClient> | null = null
-
-async function getAdmin() {
-  if (cached) return cached
-  const candidates = candidateKeys()
-  if (candidates.length === 0) {
-    throw new Error(
-      '一把服务端钥匙都没有：SUPABASE_SERVICE_ROLE_KEY 和 SUPABASE_SECRET_KEYS 都是空的',
-    )
-  }
-  const tried: string[] = []
-  for (const c of candidates) {
-    const client = createClient(SUPABASE_URL, c.key)
-    /* 探针 = 只有 service_role 读得到的表。见上面为什么 */
-    const { error } = await client.from('wallet_config').select('key').limit(1)
-    if (!error) {
-      console.log('用的钥匙:', c.name)
-      cached = client
-      return client
-    }
-    tried.push(`${c.name} → ${error.message}`)
-  }
-  throw new Error(`手上的钥匙都读不到 wallet_config：${tried.join(' ; ')}`)
-}
-
-type Admin = Awaited<ReturnType<typeof getAdmin>>
-
-/* ------------------------------------------------------------------ *
- * CORS（和 delete-me 同一个理由：这个函数自己验身份，预检落到它头上）
- * ------------------------------------------------------------------ */
-const CORS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-}
-
-const json = (body: unknown, status: number) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { ...CORS, 'content-type': 'application/json' },
-  })
+import {
+  callerUid,
+  clubMatches,
+  describe,
+  getAdmin,
+  json,
+  logError,
+  CORS,
+  type Admin,
+} from '../_shared/admin.ts'
 
 type Entry = { uid: string; amount: number; ref: string }
 type Ledger = Entry & { source: string }
@@ -226,57 +140,8 @@ async function post(admin: Admin, rows: Entry[], note: Record<string, unknown>) 
 }
 
 /* ------------------------------------------------------------------ *
- * 「恢复之后又作废」：v1 不处理，写一条 errors
- *
- * errors.author 是 not null（默认 auth.uid()，服务端那里是空的），
- * 所以填调用者。指纹按 matchId 定，同一场撞几次在管理员那一屏收成一行。
- * 写不进去也不拦：这是一条提醒，不是账。
- * ------------------------------------------------------------------ */
-async function logError(admin: Admin, uid: string, matchId: string, message: string) {
-  console.error(message)
-  const { error } = await admin.from('errors').insert({
-    author: uid,
-    message: message.slice(0, 500),
-    route: 'wallet-settle',
-    fingerprint: `wallet-settle:revoid:${matchId}`.slice(0, 64),
-  })
-  if (error) console.error('errors 也没写进去:', error.message)
-}
-
-/* ------------------------------------------------------------------ *
  * 这一场还算数的时候：照重放记账
  * ------------------------------------------------------------------ */
-/**
- * 一页读多少场。
- *
- * PostgREST 每次最多回 max-rows 行（Supabase 默认 1000），多的**悄悄截掉、
- * 不报错** —— 一个打了一千多场的群就会只重放其中随便一截，MMR 和
- * 打折次数全错，记进账本的数也跟着错。所以按 id 排好一页一页读。
- *
- * 停在「读到空页」而不是「读到不满一页」：服务器的上限要是比这里的
- * PAGE 还小，每一页都「不满」，按不满就停的话第一页之后就全丢了。
- * 下一页从「已经拿到几行」接着读，所以上限是多少都不会漏。
- */
-const PAGE = 1000
-
-async function clubMatches(admin: Admin, clubId: string): Promise<Match[]> {
-  const out: Match[] = []
-  for (;;) {
-    const { data, error } = await admin
-      .from('records')
-      .select('id, data')
-      .eq('kind', 'match')
-      .eq('club_id', clubId)
-      .eq('deleted', false)
-      .order('id')
-      .range(out.length, out.length + PAGE - 1)
-    if (error) throw new Error(`读比赛失败：${error.message}`)
-    const page = (data ?? []) as { data: Match }[]
-    if (page.length === 0) return out
-    for (const r of page) out.push(r.data)
-  }
-}
-
 async function settleLive(
   admin: Admin,
   row: MatchRow,
@@ -315,14 +180,9 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
 
   try {
-    /* uid 只从令牌里拿，绝不从请求体里拿 */
-    const token = req.headers.get('Authorization')?.replace(/^Bearer\s+/i, '')
-    if (!token) return json({ error: '没带登录令牌' }, 401)
-
     const admin = await getAdmin()
-    const { data: who, error: whoErr } = await admin.auth.getUser(token)
-    const uid = who?.user?.id
-    if (whoErr || !uid) return json({ error: '令牌认不出是谁' }, 401)
+    const uid = await callerUid(admin, req)
+    if (!uid) return json({ error: '没带登录令牌，或认不出是谁' }, 401)
 
     const body = await req.json().catch(() => ({}))
     const matchId = body?.matchId
@@ -400,10 +260,12 @@ Deno.serve(async (req) => {
 
     /* 一场只记一条，别按人头刷屏 */
     if (revoided.length > 0) {
+      /* 「恢复之后又作废」v1 不处理：写一条 errors，指纹按 matchId 定 */
       await logError(
         admin,
         uid,
-        matchId,
+        'wallet-settle',
+        `wallet-settle:revoid:${matchId}`,
         `wallet-settle: ${matchId} 恢复之后又作废了，v1 不处理（${revoided.join(', ')}）`,
       )
     }

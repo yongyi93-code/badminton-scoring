@@ -1,7 +1,7 @@
 import { lang, pick, useT } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { avatarOf, playerMap, useApp } from '@/store/useApp'
-import { useCoinBalance } from '@/store/useWallet'
+import { buyWithWallet, useCoinBalance, walletStore } from '@/store/useWallet'
 import { useNav } from '@/store/useNav'
 import {
   Body,
@@ -181,14 +181,49 @@ export function Avatar({ playerId }: { playerId: string }) {
   const catalog = shopFor(avatar.sex)
   const owned = catalog.filter((i) => avatar.owned.includes(i.id))
 
-  const tryBuy = (item: ShopItem) => {
-    const ok = buyItem(playerId, item.id, progress)
-    setToast(
-      ok
-        ? t(`买到了「${itemName(item)}」，已经换上`, `Bought ${itemName(item)} — now equipped`)
-        : t('买不了，看看下面的提示', 'Cannot buy that yet — see the note below'),
-    )
+  const say = (text: string) => {
+    setToast(text)
     window.setTimeout(() => setToast(null), 2200)
+  }
+  const bought = (item: ShopItem) =>
+    say(t(`买到了「${itemName(item)}」，已经换上`, `Bought ${itemName(item)} — now equipped`))
+  const cannot = () => say(t('买不了，看看下面的提示', 'Cannot buy that yet — see the note below'))
+
+  /*
+   * 自己的号、钱包也读到了：走服务端（wallet-buy），钱从钱包扣。
+   * 否则（没登录、离线、替没账号的球友买）还是本地那一套 ——
+   * 和金币那一格显示哪个数是同一个判断（useCoinBalance）。
+   */
+  const tryBuy = async (item: ShopItem) => {
+    const w = walletStore.getState()
+    if (!(w.uid && player.ownerId === w.uid && w.balance !== null)) {
+      if (buyItem(playerId, item.id, progress)) bought(item)
+      else cannot()
+      return
+    }
+    const res = await buyWithWallet(playerId, item.id)
+    if (res.ok) return bought(item)
+    const need = PET_LEVELS[item.minLevel]
+    if (res.reason === 'money') {
+      const short = item.price - (walletStore.getState().balance ?? balance)
+      if (short <= 0) return cannot()
+      return say(
+        pick(
+          `还差 ${short} 金币，再赢 ${Math.ceil(short / WIN_COINS)} 场`,
+          `${short} coins short — ${Math.ceil(short / WIN_COINS)} more wins`,
+        ),
+      )
+    }
+    if (res.reason === 'level') {
+      return say(
+        pick(
+          `MMR 不够，到 ${need.min}（${need.name}）才能买，现在 ${progress.mmr}`,
+          `Needs ${need.min} MMR (${need.name}) — you have ${progress.mmr}`,
+        ),
+      )
+    }
+    if (res.reason === 'owned') return say(pick('已拥有', 'Owned'))
+    cannot()
   }
 
   return (
@@ -539,7 +574,17 @@ function ShopPanel({
 
       <div className="space-y-2">
               {items.map((item) => {
-                const block = buyBlocker(item, avatar, progress)
+                /*
+                 * 钱够不够看上面显示的那个数（登录了是钱包余额），
+                 * 不看 buyBlocker 里本地算的 —— 两个数不一样时按钮会说反话
+                 */
+                const local = buyBlocker(item, avatar, progress)
+                const block =
+                  local === 'owned' || local === 'level'
+                    ? local
+                    : balance < item.price
+                      ? 'money'
+                      : null
                 const need = PET_LEVELS[item.minLevel]
                 return (
                   <Card key={item.id}>
