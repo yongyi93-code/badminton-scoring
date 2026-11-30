@@ -16,7 +16,8 @@
  *
  * ref 一个球员只有一个，所以两边谁先写谁算，后来的什么都不写。
  * wallet-settle 看到这一笔，就知道哪些场次已经算过了，不会再记一次
- * （有 matchIds 按 matchIds，没有就按 upTo，见那边的 coveredByOpening）。
+ * （有 matchIds 按 matchIds，没有就按 upTo，见那边的 openingState）。
+ * 还没有这一笔的球员，wallet-settle 一场都不记：等认领一起算，免得同一场记两次。
  *
  * 和 coins.ts 一样只引同目录的东西：Deno 的 wallet-claim、Node 跑的脚本、
  * vitest 三边都要载它。
@@ -112,3 +113,15 @@ export function openingBalances(
   }
   return out
 }
+
+/**
+ * 是不是 uuid 的样子。
+ *
+ * 球员的 ownerId 是群里任何一个成员都写得动的，可能是乱码。wallet_entries.uid
+ * 是 uuid 列、有外键 —— 一个不是 uuid 的 ownerId 混进一批 insert，整批都失败。
+ * 所以 wallet-settle 和上线脚本写之前先挑掉，再问 wallet_known_users（033）
+ * 哪些真有账号。
+ */
+export const isUuid = (v: unknown): v is string =>
+  typeof v === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)

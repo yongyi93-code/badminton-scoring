@@ -86,13 +86,17 @@ Deno.serve(async (req) => {
 
     const upTo = Date.now()
     const matches = player.club_id ? await clubMatches(admin, player.club_id) : []
-    const { data: av, error: aErr } = await admin
-      .from('records')
-      .select('data')
-      .eq('kind', 'avatar')
-      .eq('id', playerId)
-      .eq('deleted', false)
-      .maybeSingle()
+    /* 角色和球员在同一个群；别的群里同 id 的「角色」不算（那是别人编的） */
+    const { data: av, error: aErr } = player.club_id
+      ? await admin
+          .from('records')
+          .select('data')
+          .eq('kind', 'avatar')
+          .eq('id', playerId)
+          .eq('club_id', player.club_id)
+          .eq('deleted', false)
+          .maybeSingle()
+      : { data: null, error: null }
     if (aErr) throw new Error(`读角色失败：${aErr.message}`)
     const avatar = (av as { data?: { spent?: number } } | null)?.data
 
@@ -126,7 +130,8 @@ Deno.serve(async (req) => {
     console.log('认领:', playerId, JSON.stringify(entries))
     return json({ entries }, 200)
   } catch (e) {
+    /* 详细的原因只进日志，不回给手机（同 wallet-buy） */
     console.error('wallet-claim 炸了:', describe(e))
-    return json({ error: describe(e) }, 500)
+    return json({ error: 'server' }, 500)
   }
 })

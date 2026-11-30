@@ -12,7 +12,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import type { Match } from './coins.ts'
-import { parseStartAt } from './opening.ts'
+import { isUuid, parseStartAt } from './opening.ts'
 import { hashKey } from './office.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
@@ -161,6 +161,20 @@ export async function startAt(admin: Admin): Promise<number | null> {
     .maybeSingle()
   if (error) throw new Error(`读 start_at 失败：${error.message}`)
   return parseStartAt((data as { value?: unknown } | null)?.value)
+}
+
+/**
+ * 这几个 uid 里哪些真有账号（auth.users）。
+ *
+ * 不是 uuid 样子的先挑掉（wallet_known_users 的参数是 uuid[]，混一个乱码
+ * 整个调用就报错）。返回小写的 uuid —— 比的时候也用小写比。
+ */
+export async function knownUsers(admin: Admin, uids: string[]): Promise<Set<string>> {
+  const want = [...new Set(uids.filter(isUuid).map((u) => u.toLowerCase()))]
+  if (want.length === 0) return new Set()
+  const { data, error } = await admin.rpc('wallet_known_users', { p_uids: want })
+  if (error) throw new Error(`查账号失败：${error.message}`)
+  return new Set(((data ?? []) as string[]).map((u) => String(u).toLowerCase()))
 }
 
 /* ------------------------------------------------------------------ *

@@ -270,3 +270,19 @@ describe('wallet-buy：买', () => {
     expect(entries()).toContainEqual(expect.objectContaining({ ref: 'uid-alice:desk:' }))
   })
 })
+
+/*
+ * 球员还没有角色的时候，别的群的人可以先建一个同 id 的「角色」（在他自己的群里）。
+ * 不按群挡的话：他谎报「已经有了」就能让人买不了，买到的东西也写进他那一行。
+ */
+describe('wallet-buy：只认同一个群的角色', () => {
+  it('别的群里同 id 的「角色」：不当成已经有了，也不往它里面写', async () => {
+    fake.db.records = fake.db.records.filter((r) => r.kind !== 'avatar')
+    fake.db.records.push({ kind: 'avatar', id: 'p-a', club_id: 'c9', deleted: false, data: { owned: ['jersey'] } })
+    fund('uid-alice', 500)
+    const r = await buy('jersey', 'p-a')
+    expect(r).toEqual({ status: 200, body: { balance: 410 } })
+    expect(avatar('p-a')?.data.owned).toEqual(['jersey'])
+    expect(owned()).toEqual([{ uid: 'uid-alice', item_id: 'jersey', player_id: 'p-a' }])
+  })
+})

@@ -49,12 +49,19 @@ const ROUTE = 'wallet-buy'
 const ownedList = (d: AvatarData | null | undefined): string[] =>
   Array.isArray(d?.owned) ? (d.owned as unknown[]).filter((x): x is string => typeof x === 'string') : []
 
-async function readAvatar(admin: Admin, playerId: string): Promise<AvatarData | null> {
+/**
+ * 这个球员的角色。只认和球员**同一个群**的那一行：别的群的人可以先建一个
+ * 同 id 的「角色」（球员还没有角色的时候），不按群挡的话，衣柜里写什么
+ * 都由他说了算（谎报「已经有了」让人买不了），买到的东西也写进他那一行。
+ */
+async function readAvatar(admin: Admin, playerId: string, clubId: string | null): Promise<AvatarData | null> {
+  if (!clubId) return null
   const { data, error } = await admin
     .from('records')
     .select('data')
     .eq('kind', 'avatar')
     .eq('id', playerId)
+    .eq('club_id', clubId)
     .maybeSingle()
   if (error) throw new Error(`读角色失败：${error.message}`)
   return ((data as { data?: AvatarData } | null)?.data ?? null)
@@ -64,10 +71,16 @@ async function readAvatar(admin: Admin, playerId: string): Promise<AvatarData | 
  * 往角色衣柜里加上这一件。钱已经扣了，所以这里**从不往外抛**：
  * 出什么事都只留一条 errors。没有角色档案就不写（App 那边买完会自己加上）。
  */
-async function addToAvatar(admin: Admin, uid: string, playerId: string, itemId: string) {
+async function addToAvatar(
+  admin: Admin,
+  uid: string,
+  playerId: string,
+  clubId: string | null,
+  itemId: string,
+) {
   try {
     /* 重新读一遍：扣钱那会儿手机可能刚推上来一份新的 */
-    const data = await readAvatar(admin, playerId)
+    const data = await readAvatar(admin, playerId, clubId)
     if (!data) return
     const owned = ownedList(data)
     if (owned.includes(itemId)) return
@@ -76,6 +89,7 @@ async function addToAvatar(admin: Admin, uid: string, playerId: string, itemId: 
       .update({ data: { ...data, owned: [...owned, itemId] } })
       .eq('kind', 'avatar')
       .eq('id', playerId)
+      .eq('club_id', clubId as string)
     if (error) throw new Error(error.message)
   } catch (e) {
     await logError(
@@ -119,6 +133,7 @@ export async function buyFor(
 
     /* 办公室的东西是整个账号的，不挂在球员上 */
     const pid = item.app === 'rally' ? playerId : null
+    let clubId: string | null = null
 
     if (item.app === 'rally') {
       if (!pid) return json({ error: 'not-yours' }, 403)
@@ -132,12 +147,13 @@ export async function buyFor(
       if (pErr) throw new Error(`读球员失败：${pErr.message}`)
       const player = p as PlayerRow | null
       if (!player || player.data?.ownerId !== uid) return json({ error: 'not-yours' }, 403)
+      clubId = player.club_id
 
       /*
        * 钱包上线之前用本地金币买的，只记在角色衣柜里、不在 owned_items ——
        * 这种也算已经有了，不能再收一次钱
        */
-      if (ownedList(await readAvatar(admin, pid)).includes(itemId)) {
+      if (ownedList(await readAvatar(admin, pid, clubId)).includes(itemId)) {
         return json({ error: 'owned' }, 409)
       }
 
@@ -161,7 +177,7 @@ export async function buyFor(
     if (res !== 'ok') throw new Error(`wallet_buy 回了认不出的结果：${JSON.stringify(res)}`)
 
     /* 到这里钱已经扣了：下面两步出什么事都不能变成「没买成」 */
-    if (pid) await addToAvatar(admin, uid, pid, itemId)
+    if (pid) await addToAvatar(admin, uid, pid, clubId, itemId)
     console.log('买到:', uid, itemId, pid ?? '')
     return json({ balance: await balanceOf(admin, uid) }, 200)
   } catch (e) {

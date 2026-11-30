@@ -27,6 +27,31 @@
  *     (source, ref) 唯一，所以跑几遍都只记一次，第二遍写 0 行
  *   · 0 的那几笔也写：占住 ref，之后谁再认领这个球员（wallet-claim）都不会
  *     把开张之后 settle 已经记过的场次再算一遍
+ *   · ownerId 不是 uuid、或者账号已经不存在（auth.users 里没有）：只看时列出来，
+ *     --apply 跳过它们并报告 —— 账本的 uid 有外键，混一个进去整批都写不进
+ *   · --apply 全部写完之后，最后一步把 wallet_config.opened 改成 true。
+ *     App 问 wallet_is_open()（033）：start_at 填了**而且** opened 是 true，
+ *     才开始用钱包；在那之前照旧用本地金币。中途失败不会改 opened
+ *
+ * -------------------------------------------------------------------
+ * 上线顺序（严格照这个来）
+ *
+ *   1. SQL Editor 跑 supabase/033-wallet.sql → 034-catalog-rally.sql → 035-catalog-office.sql
+ *   2. 部署六个函数：
+ *        supabase functions deploy wallet-settle wallet-claim wallet-buy office-register
+ *        supabase functions deploy office-earn office-wallet --no-verify-jwt
+ *      （office-earn / office-wallet 只带 x-office-key，没有用户令牌；网关的
+ *       「Verify JWT」开着会在进函数之前就拒掉 —— 所以这两个关掉它。函数自己
+ *       用 x-office-key 验身份）
+ *   3. 定开张时刻：update wallet_config set value = '<毫秒数或 ISO 时间>' where key = 'start_at'
+ *   4. **马上**跑这个脚本：先只看，负责人点头，再 --apply（最后一步写 opened = true）
+ *      start_at 到 --apply 之间打完的场次：那时结算什么都不记（还没有开户那一笔），
+ *      --apply 之后的结算 / 登录补结会补上（upTo = start_at 挡不住它们）
+ *   5. 这之后才合并、推 main（App 上线）
+ *
+ *   有了 wallet_is_open 这道门，App 先上线也不会出事（照旧用本地金币、走本地买），
+ *   但顺序照上面走最省心。
+ *
  *
  * 算法在 supabase/functions/_shared/opening.ts（wallet-claim 用同一份）。
  * 这里不用 _shared/admin.ts 的 clubMatches：那个文件是给 Deno 的
@@ -36,6 +61,7 @@
 import { fileURLToPath } from 'node:url'
 import type { Match } from '../supabase/functions/_shared/coins.ts'
 import {
+  isUuid,
   OPENING_SOURCE,
   openingBalances,
   openingRef,
@@ -49,11 +75,20 @@ type Query = {
   order: (col: string) => Query
   range: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>
   maybeSingle: () => PromiseLike<{ data: unknown; error: { message: string } | null }>
-  upsert: (rows: unknown[], opts: { onConflict: string; ignoreDuplicates: boolean }) => {
+  upsert: (rows: unknown[], opts: { onConflict: string; ignoreDuplicates: boolean }) => PromiseLike<{
+    data: unknown
+    error: { message: string } | null
+  }> & {
     select: (cols: string) => PromiseLike<{ data: unknown; error: { message: string } | null }>
   }
 }
-export type Client = { from: (table: string) => Query }
+export type Client = {
+  from: (table: string) => Query
+  rpc: (
+    fn: string,
+    args: Record<string, unknown>,
+  ) => PromiseLike<{ data: unknown; error: { message: string } | null }>
+}
 
 type RecordRow = { id: string; club_id: string | null; data: Record<string, unknown> | null }
 
@@ -87,6 +122,20 @@ export type OpeningSummary = {
   total: number
   biggest: number
   written: number
+  /** ownerId 不是 uuid、或账号已经不存在的那几个（球员 id → ownerId），没写 */
+  skipped: { playerId: string; ownerId: string }[]
+}
+
+/** 这几个 uid 里 auth.users 真有的（小写）。不是 uuid 的先挑掉 */
+async function knownUsers(client: Client, uids: string[]): Promise<Set<string>> {
+  const want = [...new Set(uids.filter(isUuid).map((u) => u.toLowerCase()))]
+  const out = new Set<string>()
+  for (let i = 0; i < want.length; i += 500) {
+    const { data, error } = await client.rpc('wallet_known_users', { p_uids: want.slice(i, i + 500) })
+    if (error) throw new Error(`查账号失败（033 的 wallet_known_users 在不在？）：${error.message}`)
+    for (const u of (data ?? []) as string[]) out.add(String(u).toLowerCase())
+  }
+  return out
 }
 
 export async function runOpening(
@@ -110,13 +159,20 @@ export async function runOpening(
       : `算到 start_at = ${new Date(upTo).toISOString()} 之前打完的场次`,
   )
 
-  const players = (await readAll(records(client, 'player'), '球员'))
+  const owned = (await readAll(records(client, 'player'), '球员'))
     .map((r) => ({
       id: r.id,
       clubId: r.club_id,
       ownerId: typeof r.data?.ownerId === 'string' && r.data.ownerId ? r.data.ownerId : null,
     }))
     .filter((p) => p.ownerId)
+
+  /* 账号不存在的不算进去：列出来、--apply 跳过 */
+  const known = await knownUsers(client, owned.map((p) => p.ownerId as string))
+  const players = owned.filter((p) => known.has((p.ownerId as string).toLowerCase()))
+  const skipped = owned
+    .filter((p) => !known.has((p.ownerId as string).toLowerCase()))
+    .map((p) => ({ playerId: p.id, ownerId: p.ownerId as string }))
 
   const avatars = new Map<string, { spent?: number }>()
   for (const r of await readAll(records(client, 'avatar'), '角色')) {
@@ -147,11 +203,16 @@ export async function runOpening(
   log(`账号数：${list.length}`)
   log(`最大一笔：${biggest}`)
   log(`总共：${total}`)
+  if (skipped.length > 0) {
+    log('')
+    log(`账号不存在（或 ownerId 不是 uuid）、${apply ? '跳过没写' : '--apply 会跳过'}的球员：${skipped.length} 个`)
+    for (const k of skipped) log(`  ${k.playerId}  ownerId = ${k.ownerId.slice(0, 40)}`)
+  }
 
   if (!apply) {
     log('')
     log('只看没写。负责人点头之后加 --apply 再跑一遍才真写进账本。')
-    return { upTo, accounts: list.length, total, biggest, written: 0 }
+    return { upTo, accounts: list.length, total, biggest, written: 0, skipped }
   }
 
   const rows = list.flatMap(([uid, v]) =>
@@ -174,7 +235,14 @@ export async function runOpening(
   }
   log('')
   log(`写进账本 ${written} 行（共 ${rows.length} 个球员；已经有的不重复写）`)
-  return { upTo, accounts: list.length, total, biggest, written }
+
+  /* 全部写完才开门：App 看到 wallet_is_open() = true 才开始用钱包 */
+  const { error: oErr } = await client
+    .from('wallet_config')
+    .upsert([{ key: 'opened', value: true }], { onConflict: 'key', ignoreDuplicates: false })
+  if (oErr) throw new Error(`开户余额写完了，但 wallet_config.opened 没改成 true：${oErr.message}`)
+  log('wallet_config.opened = true —— App 从现在起用钱包')
+  return { upTo, accounts: list.length, total, biggest, written, skipped }
 }
 
 async function main() {
