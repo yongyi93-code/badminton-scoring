@@ -22,7 +22,8 @@
 --     给了 anon / authenticated，只靠「没写策略」是一层，这里再补一层
 --
 -- 来源 source 是白名单（check），ref 是这一笔的「身份证」：
---   rally_match        <matchId>:<playerId>，作废是 …:void，恢复是 …:unvoid
+--   rally_match        <matchId>:<playerId>@<endedAt>，作废是 …:void，恢复是 …:unvoid
+--                      （第二轮起 …:void2 / …:unvoid2 …，见 wallet-settle）
 --   opening_balance    opening:<playerId>
 --   office_sale / office_convert / office_commission   <officeId>:<rowId>:<kind>（由 office_earn 写，见第十一节）
 --   spend_shop         买东西（由 wallet_buy 写，见第十节；wallet_spend 也写它）
@@ -72,7 +73,7 @@
 --   · 正数（进钱）不走这里，直接 insert … on conflict do nothing
 --
 -- 文件最后还给 service_role 补了 errors 的 insert（015 只给了 select）：
--- wallet-settle 碰到「恢复之后又作废」要在那里留一条。errors 不在
+-- wallet-settle 碰到 ownerId 不是存在的账号时要在那里留一条。errors 不在
 -- （没跑过 015）就跳过，不让这个文件因此跑不下去。
 -- ===================================================================
 
@@ -99,6 +100,11 @@ create table if not exists public.wallet_entries (
 
 create index if not exists wallet_entries_uid_idx
   on public.wallet_entries (uid);
+
+-- wallet-settle 每次都按「这一场」找它记过的几笔（note->>'matchId'）。
+-- 没有这条索引就是整本账从头扫一遍，账越长越慢
+create index if not exists wallet_entries_match_idx
+  on public.wallet_entries (source, (note->>'matchId'));
 
 alter table public.wallet_entries enable row level security;
 
@@ -219,8 +225,11 @@ revoke all on public.wallet_config from anon, authenticated;
 grant select, insert, update on public.wallet_config to service_role;
 
 -- start_at 部署时再填；null = 钱包还没开始。重跑不覆盖已有的值
+-- opened 由 scripts/wallet-opening.ts --apply 写完全部开户余额之后改成 true
+-- （见第十二节 wallet_is_open）。在那之前 App 照旧用本地金币
 insert into public.wallet_config (key, value) values
   ('start_at', 'null'::jsonb),
+  ('opened', 'false'::jsonb),
   ('office_sale', '300'::jsonb),
   ('office_convert', '150'::jsonb),
   ('office_commission', '300'::jsonb),
@@ -517,3 +526,63 @@ $$;
 revoke all on function public.office_earn(uuid, text, jsonb, jsonb, integer, timestamptz) from public;
 revoke all on function public.office_earn(uuid, text, jsonb, jsonb, integer, timestamptz) from anon, authenticated;
 grant execute on function public.office_earn(uuid, text, jsonb, jsonb, integer, timestamptz) to service_role;
+
+-- -------------------------------------------------------------------
+-- 十二、这几个 uid 里哪些真有账号（wallet-settle / 上线脚本用）
+--
+-- 球员的 ownerId 是群里任何一个成员都写得动的：账号注销了留下的旧 id、
+-- 甚至不是 uuid 的乱码，都可能在那里。wallet_entries.uid 有外键指向
+-- auth.users，一批里有一个不存在，整批 insert 就失败 —— 一个坏球员
+-- 能让同一场的所有人都拿不到钱。所以写之前先问一句，只留真有的。
+--
+-- auth 不在 PostgREST 暴露的 schema 里，只能这样问。只有 service_role 能跑。
+-- 参数是 uuid[]：不是 uuid 格式的字符串，调用方先自己挑掉（否则整个调用报错）。
+-- -------------------------------------------------------------------
+create or replace function public.wallet_known_users(p_uids uuid[])
+returns uuid[]
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select coalesce(array_agg(u.id), '{}'::uuid[])
+  from auth.users u
+  where u.id = any(p_uids)
+$$;
+
+revoke all on function public.wallet_known_users(uuid[]) from public;
+revoke all on function public.wallet_known_users(uuid[]) from anon, authenticated;
+grant execute on function public.wallet_known_users(uuid[]) to service_role;
+
+-- -------------------------------------------------------------------
+-- 十三、钱包开张了没有（App 读这个决定用不用钱包）
+--
+-- App 比服务端先上线也不能出事：服务端没准备好的时候（这个文件没跑、
+-- 函数没部署、开户余额还没写），App 要是照钱包那一套走，每个人看到的
+-- 都是 0 金币、而且买不了东西。所以 App 先问这一句：
+--
+--   true  = start_at 填了，**而且**上线脚本 --apply 已经把开户余额全写完
+--           （它最后一步把 wallet_config.opened 改成 true）
+--   false = 其余一切。App 照旧显示本地金币、走本地买，不叫结算 / 认领
+--
+-- wallet_config 客户端读不到，所以包成 security definer 函数，只回一个
+-- 布尔值，别的规则数字一个都不露。登录没登录都能问（anon / authenticated）。
+-- -------------------------------------------------------------------
+create or replace function public.wallet_is_open()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select value = 'true'::jsonb from public.wallet_config where key = 'opened'),
+    false
+  ) and coalesce(
+    (select jsonb_typeof(value) in ('number', 'string') from public.wallet_config where key = 'start_at'),
+    false
+  )
+$$;
+
+revoke all on function public.wallet_is_open() from public;
+grant execute on function public.wallet_is_open() to anon, authenticated, service_role;

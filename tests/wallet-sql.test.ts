@@ -146,12 +146,13 @@ describe('033-wallet.sql', () => {
     expect(owned).toContain('unique nulls not distinct (uid, item_id, player_id)')
   })
 
-  it('wallet_config 种了五个键，start_at 是 null', () => {
+  it('wallet_config 种了六个键，start_at 是 null，opened 是 false', () => {
     const seed = statements.find((s) =>
       s.startsWith('insert into public.wallet_config'),
     )!
     expect(seed).toBeDefined()
     expect(seed).toContain("'start_at', 'null'::jsonb")
+    expect(seed).toContain("'opened', 'false'::jsonb")
     expect(seed).toContain("'office_sale', '300'::jsonb")
     expect(seed).toContain("'office_convert', '150'::jsonb")
     expect(seed).toContain("'office_commission', '300'::jsonb")
@@ -380,7 +381,7 @@ describe('033-wallet.sql', () => {
   })
 
   /*
-   * wallet-settle 要往 errors 写「恢复之后又作废」。015 只给了
+   * wallet-settle 要往 errors 写「ownerId 不是存在的账号」。015 只给了
    * service_role select；这里补 insert，而且 errors 不在（没跑过 015）
    * 也不能让整个文件跑不下去。
    */
@@ -402,6 +403,46 @@ describe('033-wallet.sql', () => {
         `drop policy if exists "${p.name}" on public.${p.table}`,
       )
     }
+  })
+
+  /* wallet-settle 每次都按 note->>'matchId' 找这一场的几笔 */
+  it('账本有 (source, note->>matchId) 的索引', () => {
+    const idx = statements.find((s) => s.startsWith('create index if not exists wallet_entries_match_idx'))
+    expect(idx, '索引不在').toBeDefined()
+    expect(idx!).toContain("on public.wallet_entries (source, (note->>'matchid'))")
+  })
+
+  /* 一个坏 ownerId 不能让整批写失败：先问 auth.users 里真有哪些 */
+  it('wallet_known_users：security definer、读 auth.users、只有 service_role 能跑', () => {
+    const sig = 'public.wallet_known_users(uuid[])'
+    const def = statements.find((s) => s.startsWith('create or replace function public.wallet_known_users'))
+    expect(def).toBeDefined()
+    expect(def!).toContain('security definer')
+    expect(def!).toContain('set search_path')
+    expect(bodies.join('\n').toLowerCase()).toContain('from auth.users')
+    expect(statements).toContain(`revoke all on function ${sig} from public`)
+    expect(statements).toContain(`revoke all on function ${sig} from anon, authenticated`)
+    expect(statements).toContain(`grant execute on function ${sig} to service_role`)
+  })
+
+  /*
+   * App 靠它决定用不用钱包：只回一个布尔值，谁都能问；
+   * 要 start_at 填了**而且** opened 是 true（上线脚本 --apply 写完才改）
+   */
+  it('wallet_is_open：security definer，看 opened 和 start_at，anon / authenticated 都能问', () => {
+    const def = statements.find((s) => s.startsWith('create or replace function public.wallet_is_open()'))
+    expect(def).toBeDefined()
+    expect(def!).toContain('returns boolean')
+    expect(def!).toContain('security definer')
+    const body = bodies.find((b) => /key = 'opened'/.test(b))
+    expect(body, 'wallet_is_open 的函数体不在').toBeDefined()
+    expect(body!).toMatch(/value = 'true'::jsonb/)
+    expect(body!).toMatch(/key = 'start_at'/)
+    expect(body!).toMatch(/\band\b/)
+    expect(statements).toContain('revoke all on function public.wallet_is_open() from public')
+    expect(statements).toContain(
+      'grant execute on function public.wallet_is_open() to anon, authenticated, service_role',
+    )
   })
 
   it('开头写明还没在任何项目上跑过', () => {
