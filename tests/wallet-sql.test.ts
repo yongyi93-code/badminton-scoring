@@ -154,9 +154,11 @@ describe('033-wallet.sql', () => {
     expect(seed).toContain("'start_at', 'null'::jsonb")
     expect(seed).toContain("'opened', 'false'::jsonb")
     expect(seed).toContain("'office_sale', '300'::jsonb")
-    expect(seed).toContain("'office_convert', '150'::jsonb")
-    expect(seed).toContain("'office_commission', '300'::jsonb")
-    expect(seed).toContain("'office_monthly_cap', '3000'::jsonb")
+    expect(seed).toContain("'office_convert', '1000'::jsonb")
+    expect(seed).toContain("'office_commission_pct', '50'::jsonb")
+    // 不封顶：封顶种成 JSON null
+    expect(seed).toContain("'office_monthly_cap', 'null'::jsonb")
+    expect(seed).not.toContain("'office_commission',")
     // 重跑不能把部署时填的 start_at 盖回 null
     expect(seed).toMatch(/on conflict \(key\) do nothing$/)
   })
@@ -322,13 +324,14 @@ describe('033-wallet.sql', () => {
   })
 
   /*
-   * office_earn：办公室进账的每月封顶必须在锁里算。
+   * office_earn：办公室进账（和可选的每月封顶）必须在锁里算。
    *
    * 「先数本月进了多少、再写」要是分两次调用，办公室同时报两次就会
-   * 各读一次旧的数、一起付过 3000。所以和花钱同一把锁，一个函数里
-   * 数完、写完。月初是哪一刻由 office-earn 按马来西亚时间算好传进来。
+   * 各读一次旧的数、一起付过封顶。所以和花钱同一把锁，一个函数里
+   * 数完、写完。封顶是 null = 不封顶。佣金 = 金额 × pct / 100 向下取整，
+   * 涨了补差（ref 带目标数，重报撞唯一键）。
    */
-  it('office_earn：同一把锁 → 数本月办公室进账 → 记过的跳过 → 放不下算 capped；只有 service_role 能跑', () => {
+  it('office_earn：同一把锁 → 数本月办公室进账 → 记过的跳过 → 封顶（可空）放不下算 capped；只有 service_role 能跑', () => {
     const m = sql.match(
       /create or replace function public\.office_earn\(([\s\S]*?)\)\s*returns (\w+)[\s\S]*?\$\$([\s\S]*?)\$\$/i,
     )
@@ -351,7 +354,7 @@ describe('033-wallet.sql', () => {
     const iSum = at(/sum\(amount\)/)
     const iLoop = at(/jsonb_array_elements\(p_events\)/)
     const iDup = at(/from public\.wallet_entries where source = v_source and ref = v_ref/)
-    const iCap = at(/used \+ amt > p_cap/)
+    const iCap = at(/p_cap is not null and used \+ amt > p_cap/)
     const iIns = at(/insert into public\.wallet_entries/)
     expect(iLock).toBeGreaterThanOrEqual(0)
     expect(iLock).toBeLessThan(iSum)
@@ -366,6 +369,12 @@ describe('033-wallet.sql', () => {
     expect(fn).toMatch(/kind not in \('sale', 'convert', 'commission'\)/)
     expect(fn).toMatch(/amt is null or amt <= 0/)
     expect(fn).toContain("v_ref := p_office || ':' || row_id || ':' || kind")
+    // 佣金：金额 × pct / 100 向下取整；已付 = 同一行 ref 前缀的和（不用 like）；只补差
+    expect(fn).toMatch(/floor\(\(?ev->>'amount'\)::numeric \* \(p_amounts->>'commission_pct'\)::numeric \/ 100\)/)
+    expect(fn).toMatch(/left\(ref, length\(v_prefix\)\) = v_prefix/)
+    expect(fn).not.toMatch(/ like /)
+    expect(fn).toMatch(/target <= paid/)
+    expect(fn).toContain("v_ref := v_prefix || target")
     expect(fn).toContain('on conflict (source, ref) do nothing')
     expect(fn).toMatch(/jsonb_build_object\('credited', credited, 'capped', capped\)/)
 

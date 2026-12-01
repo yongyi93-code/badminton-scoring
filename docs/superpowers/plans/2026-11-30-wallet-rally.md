@@ -22,7 +22,7 @@
 - Opening balance per player = `max(0, coins − spent)` exactly as `balanceOf` computes it today, summed over all of an account's players (all clubs). Nobody's number goes down at launch.
 - Only players with an `ownerId` earn into a wallet. A player claimed later gets an opening entry for their balance at claim time.
 - Levels / `minLevel` still come from RALLY MMR only.
-- Office coin amounts and the monthly cap live in `wallet_config`, not in code. Proposed defaults for the owner to confirm: `office_sale` 300, `office_convert` 150, `office_commission` 300, `office_monthly_cap` 3000 (RALLY scale: one win = 30).
+- Office coin amounts and the monthly cap live in `wallet_config`, not in code. Owner's values: `office_sale` 300, `office_convert` 1000, `office_commission_pct` 50 (coins = floor(commission RM × 50 / 100)), `office_monthly_cap` JSON `null` = no cap (a number still works if set later).
 - Monthly cap is counted in Malaysia time (UTC+8).
 - Existing tests must stay green; every new function gets tests in the style of `tests/notify-auth.test.ts` (real function source, fake `npm:` deps).
 
@@ -69,7 +69,7 @@
   - `owned_items(uid uuid references auth.users on delete cascade, item_id text references shop_catalog, player_id text, bought_at timestamptz default now(), unique nulls not distinct (uid, item_id, player_id))`
   - `offices(id text pk, owner_uid uuid unique not null references auth.users on delete cascade, key_hash text not null unique, created_at timestamptz default now())`
   - `office_layouts(uid uuid pk references auth.users on delete cascade, layout jsonb not null default '[]', updated_at timestamptz default now())`
-  - `wallet_config(key text pk, value jsonb not null)` seeded with `start_at` (set when deploying), `office_sale` 300, `office_convert` 150, `office_commission` 300, `office_monthly_cap` 3000
+  - `wallet_config(key text pk, value jsonb not null)` seeded with `start_at` (set when deploying), `office_sale` 300, `office_convert` 1000, `office_commission_pct` 50, `office_monthly_cap` null (no cap)
   - SQL function `wallet_spend(p_uid uuid, p_amount int, p_ref text, p_note jsonb) returns boolean`: takes `pg_advisory_xact_lock(hashtext(p_uid::text))`, returns false when balance < amount, otherwise inserts a `spend_shop` entry. `security definer`, executable by `service_role` only.
 
 - [ ] **Step 1: Write the failing test** — `tests/wallet-sql.test.ts` checks the SQL text the same way other repo tests read SQL files: RLS enabled on all six tables; `wallet_entries`, `owned_items`, `office_layouts` have a `select` policy `using (uid = auth.uid())` and **no** insert/update/delete policy; `offices`, `wallet_config`, `shop_catalog` have no client write policy; `wallet_spend` is revoked from `public`, `anon`, `authenticated`; the file is re-runnable (`if not exists` / `create or replace`).
@@ -168,14 +168,14 @@ Behaviour: per player `max(0, coins − spent)` using only matches with `endedAt
 - Consumes: `buyFor` (Task 5), tables (Task 2).
 - Produces (the office repo's Plan B calls exactly these):
   - `POST office-register` with the owner's JWT → `200 { officeId, key }` (key: 32 random bytes, base64url, shown once; only `sha256(key)` stored) | `409 { error: 'has-office' }`.
-  - `POST office-earn` header `x-office-key`, body `{ events: { rowId: string; kind: 'sale'|'convert'|'commission' }[] }` → `200 { credited: number; capped: number; balance: number }` | `401`.
+  - `POST office-earn` header `x-office-key`, body `{ events: { rowId: string; kind: 'sale'|'convert'|'commission'; amount?: number }[] }` (`amount` = commission in RM, required for `commission`, finite, > 0, ≤ 1,000,000, else dropped) → `200 { credited: number; capped: number; balance: number }` | `401`.
   - `GET office-wallet` header `x-office-key` → `{ balance, catalog: {itemId, price}[] /* app='office', active */, owned: string[], layout: unknown[] }`.
   - `POST office-wallet` header `x-office-key`, body `{ buy: itemId }` → same codes as `wallet-buy`; or `{ layout: { itemId: string; x: number; z: number; floor: 0|1; rot: number }[] }` → `200` | `400 { error: 'not-owned', itemId }`.
   - `035-catalog-office.sql` seeds the office item ids listed in Plan B Task 5 with their prices.
 
-Behaviour of `office-earn`: amount per kind from `wallet_config`; `ref = "<officeId>:<rowId>:<kind>"`; before inserting, sum this owner's `office_*` entries in the current Malaysia month; pay only up to `office_monthly_cap`, count the rest as `capped` (no row, so it can be paid next month only if reported again — the office reports all OK rows every time, so it will be). At most 200 events per call.
+Behaviour of `office-earn`: sale/convert amounts from `wallet_config`, `ref = "<officeId>:<rowId>:<kind>"`; commission = `floor(amount × pct / 100)` and pays only the difference over what that row already got (`ref = "<officeId>:<rowId>:commission:<target>"`, never takes back); if `office_monthly_cap` is not null, sum this owner's `office_*` entries in the current Malaysia month and pay only up to it, count the rest as `capped` (no row, so it can be paid next month only if reported again — the office reports all OK rows every time, so it will be). At most 200 events per call.
 
-- [ ] **Step 1: Write the failing tests**: register twice → `409`; bad key → `401`; same event twice → paid once; cap 3000 with 11 sales of 300 → `credited: 3000, capped: 300`; an entry at 23:59 MYT on the 31st and one at 00:01 MYT on the 1st fall in different months; buy/office layout with an unowned item → `400 not-owned`.
+- [ ] **Step 1: Write the failing tests**: register twice → `409`; bad key → `401`; same event twice → paid once; null cap → 12 sales all credited; numeric cap 3000 with 11 sales of 300 → `credited: 3000, capped: 300`; commission 20000 → 10000, grows to 30000 → +5000, drops → 0; an entry at 23:59 MYT on the 31st and one at 00:01 MYT on the 1st fall in different months; buy/office layout with an unowned item → `400 not-owned`.
 - [ ] **Step 2: Run** — Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `npm test && npm run typecheck` — Expected: PASS.

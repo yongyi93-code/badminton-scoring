@@ -1,7 +1,7 @@
 -- ===================================================================
 -- 办公室商店的商品表（shop_catalog，app = 'office'）
 --
--- 价钱是**提议**，等老板确认了再改（改这里，重跑一次就行）。
+-- 价钱是老板定的（想改就改这里，重跑一次就行）。
 -- 办公室（客户电脑上的那个 app）的 3D 摆设用的就是这几个 id，
 -- 别改 id，只改价钱。
 --
@@ -13,14 +13,17 @@
 -- ===================================================================
 
 insert into public.shop_catalog (item_id, app, price, min_level, active) values
-  ('office.plant-big', 'office', 90, 0, true),
-  ('office.rug', 'office', 120, 0, true),
-  ('office.neon', 'office', 240, 0, true),
-  ('office.trophy', 'office', 300, 0, true),
-  ('office.beanbag', 'office', 180, 0, true),
-  ('office.vending', 'office', 360, 0, true),
-  ('office.aquarium', 'office', 600, 0, true),
-  ('office.piano', 'office', 900, 0, true)
+  ('office.plant-small', 'office', 20, 0, true),
+  ('office.plant-big', 'office', 200, 0, true),
+  ('office.rug', 'office', 500, 0, true),
+  ('office.beanbag', 'office', 1500, 0, true),
+  ('office.neon', 'office', 3000, 0, true),
+  ('office.vending', 'office', 8000, 0, true),
+  ('office.trophy', 'office', 15000, 0, true),
+  ('office.aquarium', 'office', 50000, 0, true),
+  ('office.piano', 'office', 150000, 0, true),
+  ('office.sports-car', 'office', 400000, 0, true),
+  ('office.gold-statue', 'office', 1000000, 0, true)
 on conflict (item_id) do update set
   app = excluded.app,
   price = excluded.price,

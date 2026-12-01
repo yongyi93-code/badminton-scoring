@@ -12,7 +12,8 @@ import { hashKey, myMonthStart } from '../supabase/functions/_shared/office'
  *
  *   1. 注册：一个账号只有一间办公室，第二次 409；库里只存钥匙的哈希
  *   2. 钥匙不对 401，一行都没写
- *   3. 同一件事报两次只付一次；每月封顶 3000，多的算 capped、不写行
+ *   3. 同一件事报两次只付一次；默认不封顶（cap 是 null），老板设了数字才封，多的算 capped、不写行
+ *      佣金 = 金额（RM）的 50%，金额涨了补差、降了不扣
  *   4. 马来西亚时间 31 号 23:59 和 1 号 00:01 是两个月
  *   5. 摆设里有没买过的东西：400 not-owned，布局不改
  *
@@ -78,6 +79,11 @@ async function keyOf(token = 'tok-alice') {
 const fund = (uid: string, amount: number) =>
   entries().push({ uid, amount, source: 'opening_balance', ref: `opening:${uid}` })
 
+const setCap = (v: number | null) => {
+  fake.db.wallet_config.find((c) => c.key === 'office_monthly_cap')!.value = v
+}
+const commission = (rowId: string, amount: unknown) => ({ rowId, kind: 'commission', amount })
+
 const sales = (n: number, from = 1) =>
   Array.from({ length: n }, (_, i) => ({ rowId: `r${from + i}`, kind: 'sale' }))
 
@@ -91,9 +97,9 @@ beforeEach(() => {
     wallet_config: [
       { key: 'start_at', value: 1 },
       { key: 'office_sale', value: 300 },
-      { key: 'office_convert', value: 150 },
-      { key: 'office_commission', value: 300 },
-      { key: 'office_monthly_cap', value: 3000 },
+      { key: 'office_convert', value: 1000 },
+      { key: 'office_commission_pct', value: 50 },
+      { key: 'office_monthly_cap', value: null },
     ],
     wallet_entries: [],
     owned_items: [],
@@ -136,16 +142,18 @@ beforeEach(() => {
     },
     /*
      * office_earn 的假身：和 033 里那个 SQL 函数同一个规矩。
-     * 本月（created_at >= p_month_start）已经进了多少 → 一件一件看：
-     * 记过的跳过；放得下就写一行，放不下算 capped。
+     * p_cap 是 null = 不封顶；有数字才数本月（created_at >= p_month_start）进了多少。
+     * 一件一件看：sale / convert 记过的跳过；commission 目标 = floor(金额 × pct / 100)，
+     * 减去这一行已付的（ref 以 <officeId>:<rowId>:commission: 开头），只补差、不扣。
+     * 放得下就写一行，放不下算 capped（不写）。
      */
     office_earn: (a) => {
       const { p_uid, p_office, p_events, p_amounts, p_cap, p_month_start } = a as {
         p_uid: string
         p_office: string
-        p_events: { rowId: string; kind: string }[]
-        p_amounts: Record<string, number>
-        p_cap: number
+        p_events: { rowId: string; kind: string; amount?: number }[]
+        p_amounts: { sale: number; convert: number; commission_pct: number }
+        p_cap: number | null
         p_month_start: string
       }
       let used = entries()
@@ -159,12 +167,26 @@ beforeEach(() => {
       let credited = 0
       let capped = 0
       for (const ev of p_events) {
-        const amt = p_amounts[ev.kind]
-        if (!(amt > 0)) continue
         const source = `office_${ev.kind}`
-        const ref = `${p_office}:${ev.rowId}:${ev.kind}`
+        let amt: number
+        let ref: string
+        if (ev.kind === 'commission') {
+          if (!(p_amounts.commission_pct > 0) || !(Number(ev.amount) > 0)) continue
+          const target = Math.floor((Number(ev.amount) * p_amounts.commission_pct) / 100)
+          const prefix = `${p_office}:${ev.rowId}:commission:`
+          const paid = entries()
+            .filter((e) => e.uid === p_uid && e.source === source && e.ref.startsWith(prefix))
+            .reduce((s, e) => s + e.amount, 0)
+          if (target <= paid) continue
+          amt = target - paid
+          ref = `${prefix}${target}`
+        } else {
+          amt = ev.kind === 'sale' ? p_amounts.sale : p_amounts.convert
+          if (!(amt > 0)) continue
+          ref = `${p_office}:${ev.rowId}:${ev.kind}`
+        }
         if (entries().some((e) => e.source === source && e.ref === ref)) continue
-        if (used + amt > p_cap) {
+        if (p_cap !== null && used + amt > p_cap) {
           capped += amt
           continue
         }
@@ -238,18 +260,19 @@ describe('office-earn：记多少', () => {
     ])
   })
 
-  it('三种 kind 各按 wallet_config 的价钱', async () => {
+  it('三种 kind：sale 300、convert 1000、commission 金额的 50%', async () => {
     const key = await keyOf()
+    const officeId = fake.db.offices[0].id
     const r = await earn(key, [
       { rowId: 'r1', kind: 'sale' },
       { rowId: 'r1', kind: 'convert' },
-      { rowId: 'r1', kind: 'commission' },
+      commission('r1', 2000),
     ])
-    expect(r.body).toEqual({ credited: 750, capped: 0, balance: 750 })
-    expect(officeEntries().map((e) => [e.source, e.amount])).toEqual([
-      ['office_sale', 300],
-      ['office_convert', 150],
-      ['office_commission', 300],
+    expect(r.body).toEqual({ credited: 2300, capped: 0, balance: 2300 })
+    expect(officeEntries().map((e) => [e.source, e.amount, e.ref])).toEqual([
+      ['office_sale', 300, `${officeId}:r1:sale`],
+      ['office_convert', 1000, `${officeId}:r1:convert`],
+      ['office_commission', 1000, `${officeId}:r1:commission:1000`],
     ])
   })
 
@@ -264,18 +287,113 @@ describe('office-earn：记多少', () => {
     expect(officeEntries()).toHaveLength(2)
   })
 
-  it('封顶 3000：11 件 sale → credited 3000、capped 300，只写 10 行', async () => {
+  it('默认不封顶（cap 是 null）：12 件 sale 全记，capped 0', async () => {
+    const key = await keyOf()
+    const r = await earn(key, sales(12))
+    expect(r).toEqual({ status: 200, body: { credited: 3600, capped: 0, balance: 3600 } })
+    expect(officeEntries()).toHaveLength(12)
+  })
+
+  it('老板设了数字封顶还是管用：3000 → 11 件 sale 记 10 件、capped 300', async () => {
+    setCap(3000)
     const key = await keyOf()
     const r = await earn(key, sales(11))
     expect(r).toEqual({ status: 200, body: { credited: 3000, capped: 300, balance: 3000 } })
     expect(officeEntries()).toHaveLength(10)
-    // 第 11 件下次再报还是 capped（同一个月）
     const again = await earn(key, sales(11))
     expect(again.body).toEqual({ credited: 0, capped: 300, balance: 3000 })
     expect(officeEntries()).toHaveLength(10)
   })
 
+  it('封顶设成 0：什么都放不下（0 是数字，不是没有）', async () => {
+    setCap(0)
+    const key = await keyOf()
+    expect((await earn(key, sales(1))).body).toEqual({ credited: 0, capped: 300, balance: 0 })
+  })
+
+  it('wallet_config 的封顶不是 null 也不是非负整数：500，不写行', async () => {
+    const key = await keyOf()
+    setCap(-5)
+    expect((await earn(key, sales(1))).status).toBe(500)
+    setCap(1.5)
+    expect((await earn(key, sales(1))).status).toBe(500)
+    expect(officeEntries()).toEqual([])
+  })
+
+  it('佣金：20000 → 10000 币；同一笔再报 → 0', async () => {
+    const key = await keyOf()
+    const r = await earn(key, [commission('r1', 20000)])
+    expect(r.body).toEqual({ credited: 10000, capped: 0, balance: 10000 })
+    const again = await earn(key, [commission('r1', 20000)])
+    expect(again.body).toEqual({ credited: 0, capped: 0, balance: 10000 })
+    expect(officeEntries()).toHaveLength(1)
+  })
+
+  it('佣金分期涨：20000 → 30000 只补 5000；金额降了不扣', async () => {
+    const key = await keyOf()
+    const officeId = fake.db.offices[0].id
+    await earn(key, [commission('r1', 20000)])
+    const up = await earn(key, [commission('r1', 30000)])
+    expect(up.body).toEqual({ credited: 5000, capped: 0, balance: 15000 })
+    expect(officeEntries().map((e) => e.ref)).toEqual([
+      `${officeId}:r1:commission:10000`,
+      `${officeId}:r1:commission:15000`,
+    ])
+    const down = await earn(key, [commission('r1', 10000)])
+    expect(down.body).toEqual({ credited: 0, capped: 0, balance: 15000 })
+    // 涨回已付过的数也不会再付
+    expect((await earn(key, [commission('r1', 30000)])).body).toMatchObject({ credited: 0 })
+    expect(officeEntries()).toHaveLength(2)
+  })
+
+  it('佣金同一次里报两遍 / 不同行互不影响；rowId 带 % _ 不会串到别的行', async () => {
+    const key = await keyOf()
+    const r = await earn(key, [commission('a%', 2000), commission('a%', 2000), commission('a_b', 2000), commission('axb', 2000)])
+    expect(r.body).toMatchObject({ credited: 3000 })
+    expect(officeEntries()).toHaveLength(3)
+  })
+
+  it('佣金向下取整：333 → 166', async () => {
+    const key = await keyOf()
+    expect((await earn(key, [commission('r1', 333)])).body).toMatchObject({ credited: 166, balance: 166 })
+  })
+
+  it('佣金金额没有 / 0 / 负数 / NaN / 字符串 / 超过 1,000,000：丢掉，不记也不报错', async () => {
+    const key = await keyOf()
+    const r = await earn(key, [
+      { rowId: 'r1', kind: 'commission' },
+      commission('r2', 0),
+      commission('r3', -100),
+      commission('r4', Number.NaN),
+      commission('r5', '2000'),
+      commission('r6', 1_000_001),
+      commission('r7', null),
+      commission('r8', 1_000_000),
+    ])
+    expect(r.body).toEqual({ credited: 500_000, capped: 0, balance: 500_000 })
+    expect(officeEntries()).toHaveLength(1)
+  })
+
+  it('sale / convert 带 amount 也不管它', async () => {
+    const key = await keyOf()
+    const r = await earn(key, [
+      { rowId: 'r1', kind: 'sale', amount: 99999 },
+      { rowId: 'r1', kind: 'convert', amount: 5 },
+    ])
+    expect(r.body).toMatchObject({ credited: 1300 })
+  })
+
+  it('封顶对佣金差额也算：cap 12000，已付 10000 的佣金涨到 30000 → 差 5000 放不下，capped 5000、不写行', async () => {
+    const key = await keyOf()
+    await earn(key, [commission('r1', 20000)])
+    setCap(12000)
+    const r = await earn(key, [commission('r1', 30000)])
+    expect(r.body).toEqual({ credited: 0, capped: 5000, balance: 10000 })
+    expect(officeEntries()).toHaveLength(1)
+  })
+
   it('封顶只算办公室的进账：开户余额和花掉的不占额度', async () => {
+    setCap(3000)
     const key = await keyOf()
     fund('uid-alice', 5000)
     const r = await earn(key, sales(10))
@@ -324,7 +442,8 @@ describe('office-earn：马来西亚的月份', () => {
     expect(myMonthStart(Date.parse('2026-12-31T16:00:00Z'))).toBe('2026-12-31T16:00:00.000Z')
   })
 
-  it('31 号 23:59 封顶了，1 号 00:01 又能进账', async () => {
+  it('封顶设了数字时：31 号 23:59 封顶了，1 号 00:01 又能进账', async () => {
+    setCap(3000)
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-10-31T23:59:00+08:00'))
     const key = await keyOf()
@@ -492,28 +611,31 @@ describe('办公室函数：只看 x-office-key', () => {
 describe('035-catalog-office.sql', () => {
   const file = readFileSync('supabase/035-catalog-office.sql', 'utf8')
   const ITEMS: [string, number][] = [
-    ['office.plant-big', 90],
-    ['office.rug', 120],
-    ['office.neon', 240],
-    ['office.trophy', 300],
-    ['office.beanbag', 180],
-    ['office.vending', 360],
-    ['office.aquarium', 600],
-    ['office.piano', 900],
+    ['office.plant-small', 20],
+    ['office.plant-big', 200],
+    ['office.rug', 500],
+    ['office.beanbag', 1500],
+    ['office.neon', 3000],
+    ['office.vending', 8000],
+    ['office.trophy', 15000],
+    ['office.aquarium', 50000],
+    ['office.piano', 150000],
+    ['office.sports-car', 400000],
+    ['office.gold-statue', 1000000],
   ]
 
-  it('八件办公室商品，价钱照抄', () => {
+  it('十一件办公室商品，价钱照抄', () => {
     for (const [id, price] of ITEMS) {
       expect(file, id).toContain(`('${id}', 'office', ${price}, 0, true)`)
     }
     expect(file.match(/\('office\./g)).toHaveLength(ITEMS.length)
   })
 
-  it('能重复跑、从不删；开头说价钱是提议', () => {
+  it('能重复跑、从不删；开头说价钱是老板定的', () => {
     expect(file).toMatch(
       /on conflict \(item_id\) do update set\s+app = excluded\.app,\s+price = excluded\.price,\s+min_level = excluded\.min_level,\s+active = excluded\.active/,
     )
     expect(file).not.toMatch(/delete from/i)
-    expect(file.slice(0, 1200)).toMatch(/提议|proposal/i)
+    expect(file.slice(0, 1200)).toMatch(/老板定|owner/i)
   })
 })

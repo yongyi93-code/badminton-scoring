@@ -25,7 +25,8 @@
 --   rally_match        <matchId>:<playerId>@<endedAt>，作废是 …:void，恢复是 …:unvoid
 --                      （第二轮起 …:void2 / …:unvoid2 …，见 wallet-settle）
 --   opening_balance    opening:<playerId>
---   office_sale / office_convert / office_commission   <officeId>:<rowId>:<kind>（由 office_earn 写，见第十一节）
+--   office_sale / office_convert   <officeId>:<rowId>:<kind>（由 office_earn 写，见第十一节）
+--   office_commission              <officeId>:<rowId>:commission:<这一行累计该得的币数>（同上）
 --   spend_shop         买东西（由 wallet_buy 写，见第十节；wallet_spend 也写它）
 -- unique (source, ref) 让同一笔重放时撞唯一键，而不是记两遍。
 --
@@ -225,15 +226,18 @@ revoke all on public.wallet_config from anon, authenticated;
 grant select, insert, update on public.wallet_config to service_role;
 
 -- start_at 部署时再填；null = 钱包还没开始。重跑不覆盖已有的值
+-- 办公室进账（老板定的）：成交 300 币，转贷款 1000 币，佣金 = 佣金金额（RM）的
+-- office_commission_pct%（50 → 20000 令吉给 10000 币，向下取整）。
+-- office_monthly_cap 是 null = 不封顶；以后老板要封，填一个非负整数就行
 -- opened 由 scripts/wallet-opening.ts --apply 写完全部开户余额之后改成 true
 -- （见第十二节 wallet_is_open）。在那之前 App 照旧用本地金币
 insert into public.wallet_config (key, value) values
   ('start_at', 'null'::jsonb),
   ('opened', 'false'::jsonb),
   ('office_sale', '300'::jsonb),
-  ('office_convert', '150'::jsonb),
-  ('office_commission', '300'::jsonb),
-  ('office_monthly_cap', '3000'::jsonb)
+  ('office_convert', '1000'::jsonb),
+  ('office_commission_pct', '50'::jsonb),
+  ('office_monthly_cap', 'null'::jsonb)
 on conflict (key) do nothing;
 
 -- -------------------------------------------------------------------
@@ -435,22 +439,33 @@ revoke all on function public.wallet_buy(uuid, text, text, integer, text) from a
 grant execute on function public.wallet_buy(uuid, text, text, integer, text) to service_role;
 
 -- -------------------------------------------------------------------
--- 十一、办公室进账：每月封顶在锁里算
+-- 十一、办公室进账：佣金补差、可选的每月封顶，都在锁里算
 --
 -- office-earn 把办公室报上来的事件（已经挑掉认不出的）一次交进来。
--- 「先数本月进了多少、再写」要是分两次调用，办公室同时报两次就会
--- 各读一次旧的数、一起付过封顶。所以一个函数做完：
+-- 「先数、再写」要是分两次调用，办公室同时报两次就会各读一次旧的数、
+-- 一起多付。所以一个函数做完：
 --
 --   锁（和花钱、被扣、买东西同一把）
 --   → 这个人本月办公室进账一共多少（created_at >= p_month_start）
---   → 一件一件看：记过的跳过；放得下就写一行；放不下算 capped、不写
+--   → 一件一件看：记过的跳过；封顶放得下就写一行；放不下算 capped、不写
 --
--- 放不下的不写行：办公室每次都把全部的行报上来，下个月再报时就能付。
--- 放不下的那件不挡后面的：300 的放不下，后面 150 的可能还放得下。
+-- 封顶 p_cap 是 null = 不封顶（老板的默认），不会有任何一件算 capped。
+-- 设了数字：放不下的不写行（办公室每次都把全部的行报上来，下个月再报
+-- 就能付），也不挡后面的：300 的放不下，后面 100 的可能还放得下。
 --
--- 月初（马来西亚时间）由 office-earn 算好传进来；金额（p_amounts，
--- { sale, convert, commission }）和封顶也是它从 wallet_config 读好的。
--- ref = <officeId>:<rowId>:<kind>，source = office_<kind>。
+-- 金额：p_amounts = { sale, convert, commission_pct }，和封顶一样是
+-- office-earn 从 wallet_config 读好的。
+--   · sale / convert：固定数，ref = <officeId>:<rowId>:<kind>，报几次都只付一次
+--   · commission：事件带佣金金额（RM）amount。
+--       目标币数 target = floor(amount × pct / 100)
+--       已付 paid = 这个人这一行（ref 以 <officeId>:<rowId>:commission: 开头）
+--                   的 office_commission 加起来
+--       target > paid → 写一行 target - paid，ref = 前缀 || target（撞唯一键，
+--                   同一个数重报不会再付）；target <= paid → 什么都不写
+--       佣金是分几次收的，金额会涨：涨了只补差；降了不扣回
+--     前缀不用 like（rowId 里的 % _ 会变成通配符），用 left(ref, 长度) = 前缀
+--
+-- 月初（马来西亚时间）由 office-earn 算好传进来。
 -- 返回 { credited, capped }，都是金币数。
 -- -------------------------------------------------------------------
 create or replace function public.office_earn(
@@ -472,6 +487,9 @@ declare
   kind text;
   row_id text;
   amt integer;
+  target bigint;
+  paid bigint;
+  v_prefix text;
   v_source text;
   v_ref text;
   n integer;
@@ -490,11 +508,26 @@ begin
     row_id := ev->>'rowId';
     if kind is null or kind not in ('sale', 'convert', 'commission') then continue; end if;
     if row_id is null or row_id = '' then continue; end if;
-    amt := (p_amounts->>kind)::integer;
-    if amt is null or amt <= 0 then continue; end if;
 
     v_source := 'office_' || kind;
-    v_ref := p_office || ':' || row_id || ':' || kind;
+
+    if kind = 'commission' then
+      -- 没有金额（或不是数字）的佣金事件不付
+      if jsonb_typeof(ev->'amount') is distinct from 'number' then continue; end if;
+      target := floor((ev->>'amount')::numeric * (p_amounts->>'commission_pct')::numeric / 100);
+      v_prefix := p_office || ':' || row_id || ':commission:';
+      select coalesce(sum(amount), 0) into paid
+      from public.wallet_entries
+      where uid = p_uid and source = v_source and left(ref, length(v_prefix)) = v_prefix;
+      -- 金额没涨（或降了）：不补、不扣
+      if target <= paid then continue; end if;
+      amt := target - paid;
+      v_ref := v_prefix || target;
+    else
+      amt := (p_amounts->>kind)::integer;
+      v_ref := p_office || ':' || row_id || ':' || kind;
+    end if;
+    if amt is null or amt <= 0 then continue; end if;
 
     -- 记过了（以前报过，或者这一次里报了两遍）：不再付，也不算 capped
     if exists (
@@ -503,7 +536,7 @@ begin
       continue;
     end if;
 
-    if used + amt > p_cap then
+    if p_cap is not null and used + amt > p_cap then
       capped := capped + amt;
       continue;
     end if;

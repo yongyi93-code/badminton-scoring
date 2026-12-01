@@ -16,11 +16,13 @@ export type OfficeKind = (typeof OFFICE_KINDS)[number]
 export const MAX_EVENTS = 200
 export const MAX_LAYOUT = 200
 const MAX_ROW_ID = 64
+/** 一笔佣金金额（RM）的上限。超过的当作报错，悄悄丢掉 */
+export const MAX_COMMISSION = 1_000_000
 
 /* ------------------------------------------------------------------ *
  * 马来西亚的「这个月」从哪一刻开始
  *
- * 每月封顶按马来西亚的日历算（UTC+8，没有夏令时）：31 号晚上 23:59
+ * 每月封顶（要是设了）按马来西亚的日历算（UTC+8，没有夏令时）：31 号晚上 23:59
  * 还是上个月，1 号 00:01 就是新的一个月。服务器的时钟是 UTC，所以
  * 先加 8 小时找出马来西亚今天是几月，再把那个月的 1 号 00:00 MYT
  * 换回 UTC。返回 ISO 字符串，直接传给 office_earn 的 timestamptz。
@@ -53,21 +55,30 @@ export async function hashKey(key: string): Promise<string> {
  * 办公室报上来的事件
  *
  * 不是数组、或多过 200 件：null（→ 400）。
+ * commission 要带 amount（佣金金额，令吉）：有限的数、> 0、<= MAX_COMMISSION，
+ * 不然丢掉；sale / convert 的 amount 不看、也不留。
  * 单件不对（kind 认不出、rowId 空的 / 太长 / 不是字符串）：悄悄丢掉，
  * 不算 credited 也不算 capped —— 办公室那边每次都把全部 OK 的行报上来，
  * 一件坏的不该让其余的都进不了账。
  * ------------------------------------------------------------------ */
-export type OfficeEvent = { rowId: string; kind: OfficeKind }
+export type OfficeEvent = { rowId: string; kind: OfficeKind; amount?: number }
 
 export function parseEvents(v: unknown): OfficeEvent[] | null {
   if (!Array.isArray(v) || v.length > MAX_EVENTS) return null
   const out: OfficeEvent[] = []
   for (const it of v) {
-    const e = it as { rowId?: unknown; kind?: unknown } | null
+    const e = it as { rowId?: unknown; kind?: unknown; amount?: unknown } | null
     if (!e || typeof e !== 'object') continue
     const { rowId, kind } = e
     if (typeof rowId !== 'string' || !rowId || rowId.length > MAX_ROW_ID) continue
     if (!(OFFICE_KINDS as readonly unknown[]).includes(kind)) continue
+    if (kind === 'commission') {
+      const { amount } = e
+      if (typeof amount !== 'number' || !Number.isFinite(amount)) continue
+      if (amount <= 0 || amount > MAX_COMMISSION) continue
+      out.push({ rowId, kind, amount })
+      continue
+    }
     out.push({ rowId, kind: kind as OfficeKind })
   }
   return out
