@@ -23,7 +23,19 @@ insert into public.shop_catalog (item_id, app, price, min_level, active) values
   ('office.aquarium', 'office', 50000, 0, true),
   ('office.piano', 'office', 150000, 0, true),
   ('office.sports-car', 'office', 400000, 0, true),
-  ('office.gold-statue', 'office', 1000000, 0, true)
+  ('office.gold-statue', 'office', 1000000, 0, true),
+  -- 整套设施：现在办公室里原有的区域，新客户要买才出现（老板 2026-12-01：基础办公室只有房间、桌子、椅子）
+  ('office.pet.local-dog', 'office', 3000, 0, true),
+  ('office.pet.pom', 'office', 6000, 0, true),
+  ('office.set.kitchen', 'office', 5000, 0, true),
+  ('office.set.reading', 'office', 10000, 0, true),
+  ('office.set.lounge', 'office', 20000, 0, true),
+  ('office.set.games', 'office', 30000, 0, true),
+  ('office.set.gym', 'office', 40000, 0, true),
+  ('office.set.snooker', 'office', 60000, 0, true),
+  ('office.set.ktv', 'office', 80000, 0, true),
+  ('office.set.court', 'office', 200000, 0, true),
+  ('office.set.terrace', 'office', 300000, 0, true)
 on conflict (item_id) do update set
   app = excluded.app,
   price = excluded.price,

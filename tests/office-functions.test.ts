@@ -622,9 +622,20 @@ describe('035-catalog-office.sql', () => {
     ['office.piano', 150000],
     ['office.sports-car', 400000],
     ['office.gold-statue', 1000000],
+    ['office.pet.local-dog', 3000],
+    ['office.pet.pom', 6000],
+    ['office.set.kitchen', 5000],
+    ['office.set.reading', 10000],
+    ['office.set.lounge', 20000],
+    ['office.set.games', 30000],
+    ['office.set.gym', 40000],
+    ['office.set.snooker', 60000],
+    ['office.set.ktv', 80000],
+    ['office.set.court', 200000],
+    ['office.set.terrace', 300000],
   ]
 
-  it('十一件办公室商品，价钱照抄', () => {
+  it('二十二件办公室商品，价钱照抄', () => {
     for (const [id, price] of ITEMS) {
       expect(file, id).toContain(`('${id}', 'office', ${price}, 0, true)`)
     }
