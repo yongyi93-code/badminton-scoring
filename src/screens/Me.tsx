@@ -69,6 +69,8 @@ import { pullAll, pushAll, useSyncStatus } from '@/lib/sync'
 import { InstallSheet } from '@/components/InstallCard'
 import { ClaimList } from '@/components/ClaimList'
 import { WeeklyChallenges } from '@/components/WeeklyChallenges'
+import { AchievementWall } from '@/components/Achievements'
+import { achievementsOf } from '@/lib/achievements'
 import { claimable } from '@/lib/claimPlayer'
 import { ClubSheet } from '@/components/Club'
 import { FeedbackSheet } from '@/components/FeedbackSheet'
@@ -783,6 +785,12 @@ export function Me() {
   }, [autoAsked, me, uid, sync.state])
 
   const predictions = useApp((s) => s.predictions)
+  const sessionsAll = useApp((s) => s.sessions)
+  const badges = useMemo(
+    () => (me ? achievementsOf(me.id, matches, sessionsAll) : []),
+    [me, matches, sessionsAll],
+  )
+  const earnedBadges = badges.filter((b) => b.at).length
   const progress = useMemo(
     () => (me ? progressOf(me.id, matches, predictions) : null),
     [me, matches, predictions],
@@ -978,6 +986,15 @@ export function Me() {
             </div>
 
             <WeeklyChallenges playerId={me.id} />
+
+            {/*
+              徽章墙直接摆在「我的」页上。原来只在个人页中间，
+              要先点进「完整战绩」再往下滑 —— 上线第一天就有人说找不到。
+            */}
+            <SectionTitle>
+              {t(`我的徽章 ${earnedBadges} / ${badges.length}`, `My badges ${earnedBadges} / ${badges.length}`)}
+            </SectionTitle>
+            <AchievementWall list={badges} />
 
             {/*
               别人以前帮我加过名字（我还没账号那时候），现在把那些战绩并过来。
