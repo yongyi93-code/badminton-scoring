@@ -132,7 +132,14 @@ export function VenueMap({
   }
 
   return (
-    <div className="border-line rounded-card relative overflow-hidden border">
+    /*
+     * isolate：把 Leaflet 的层级关在这个框里。
+     *
+     * Leaflet 给自己的图层写死了 z-index 400、控件 1000。外框不自成
+     * 一层的话，这些数字是和整页比的 —— 弹层（Sheet，z-50）一打开，
+     * 后面这张地图就从弹层上面透出来，盖住地址框。实测踩到过。
+     */
+    <div className="border-line rounded-card relative isolate overflow-hidden border">
       <div
         ref={boxRef}
         style={{ height }}
