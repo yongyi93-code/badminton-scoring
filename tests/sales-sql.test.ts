@@ -1,0 +1,122 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+
+/*
+ * supabase/036-sales.sql 的静态检查（这份 SQL 还没在任何项目上跑过）。
+ * 钉的是：表都锁死（客户端碰不到）、唯一键、两个函数的关键顺序、
+ * revoke/grant 的签名和函数一致。
+ */
+
+const raw = readFileSync('supabase/036-sales.sql', 'utf8')
+const sql = raw
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/--[^\n]*/g, '')
+  .replace(/[ \t]+/g, ' ')
+
+const bodies: Record<string, string> = {}
+const flat = sql.replace(
+  /create or replace function public\.(\w+)[\s\S]*?\$\$([\s\S]*?)\$\$/g,
+  (m, name, body) => {
+    bodies[name] = body.toLowerCase().replace(/\s+/g, ' ')
+    return m.replace(/\$\$[\s\S]*?\$\$/, '$$BODY$$')
+  },
+)
+const statements = flat
+  .split(';')
+  .map((s) => s.replace(/\s+/g, ' ').trim().toLowerCase())
+  .filter(Boolean)
+
+const TABLES = [
+  'office_members',
+  'office_join_codes',
+  'sales_seats',
+  'sales_leads',
+  'sales_events',
+  'sales_attendance',
+  'sales_phone_views',
+]
+const tableSql = (t: string) =>
+  statements.find((s) => s.startsWith(`create table if not exists public.${t} `)) ?? ''
+
+describe('036-sales.sql', () => {
+  it('每张表都建了，开了 RLS，客户端权限收掉，只给 service_role', () => {
+    for (const t of TABLES) {
+      expect(tableSql(t), t).not.toBe('')
+      expect(statements, t).toContain(`alter table public.${t} enable row level security`)
+      expect(statements, t).toContain(`revoke all on public.${t} from anon, authenticated`)
+      expect(
+        statements.some((s) => s.startsWith('grant ') && s.includes(` on public.${t} to service_role`)),
+        t,
+      ).toBe(true)
+    }
+  })
+
+  it('这几张表没有任何策略', () => {
+    for (const s of statements.filter((s) => s.startsWith('create policy'))) {
+      for (const t of TABLES) expect(s, t).not.toMatch(new RegExp(`on (public\\.)?${t}\\b`))
+    }
+  })
+
+  it('唯一键', () => {
+    expect(tableSql('sales_seats')).toMatch(/uid uuid not null unique/)
+    expect(tableSql('sales_seats')).toMatch(/primary key \(office_id, seat\)/)
+    expect(tableSql('sales_leads')).toMatch(/unique \(office_id, phone_hash\)/)
+    expect(tableSql('sales_leads')).toMatch(/unique \(office_id, source_key\)/)
+    expect(tableSql('office_join_codes')).toMatch(/code_hash text not null unique/)
+    expect(statements.join('\n')).toMatch(/index if not exists \w+ on public\.sales_leads \(office_id, state\)/)
+  })
+
+  it('offices 加了 scene_state / legacy_full / name', () => {
+    const a = statements.find((s) => s.startsWith('alter table public.offices add column')) ?? ''
+    expect(a).toMatch(/add column if not exists scene_state jsonb/)
+    expect(a).toMatch(/add column if not exists legacy_full boolean not null default false/)
+    expect(a).toMatch(/add column if not exists name text not null default ''/)
+  })
+
+  it('sales_claim：先拿锁、再数、和 p_max 比、更新带 state = pool', () => {
+    const b = bodies.sales_claim
+    const lock = b.indexOf("pg_advisory_xact_lock(hashtext('sales:'")
+    const count = b.indexOf('count(*)')
+    expect(lock).toBeGreaterThanOrEqual(0)
+    expect(count).toBeGreaterThan(lock)
+    expect(b).toMatch(/assigned = false/)
+    expect(b).toMatch(/>= p_max/)
+    expect(b).toMatch(/update public\.sales_leads[\s\S]*where id = p_lead and office_id = p_office and state = 'pool'/)
+    expect(b).toMatch(/'taken'/)
+    expect(b).toMatch(/'full'/)
+    expect(b).toMatch(/'claim'/)
+  })
+
+  it('sales_sit：先删旧座位、再插入，撞唯一键返回 taken', () => {
+    const b = bodies.sales_sit
+    const del = b.indexOf('delete from public.sales_seats')
+    const ins = b.indexOf('insert into public.sales_seats')
+    expect(del).toBeGreaterThanOrEqual(0)
+    expect(ins).toBeGreaterThan(del)
+    expect(b).toMatch(/'moved'/)
+    expect(b).toMatch(/exception when unique_violation then return 'taken'/)
+    expect(b).toMatch(/insert into public\.sales_attendance/)
+  })
+
+  it('sales_stand 删座位并关出勤', () => {
+    const b = bodies.sales_stand
+    expect(b).toMatch(/delete from public\.sales_seats/)
+    expect(b).toMatch(/update public\.sales_attendance/)
+  })
+
+  it('函数都是 security definer、固定 search_path、签名对得上 revoke/grant', () => {
+    const sigs: Record<string, string> = {
+      sales_claim: 'uuid, text, uuid, integer',
+      sales_sit: 'uuid, text, integer',
+      sales_stand: 'uuid, text',
+    }
+    for (const [name, sig] of Object.entries(sigs)) {
+      const def = sql.match(new RegExp(`create or replace function public\\.${name}\\(([\\s\\S]*?)\\)\\s*returns`))
+      expect(def, name).not.toBeNull()
+      expect(sql, name).toMatch(/security definer\s+set search_path = public/)
+      expect(statements, name).toContain(`revoke all on function public.${name}(${sig}) from public`)
+      expect(statements, name).toContain(`revoke all on function public.${name}(${sig}) from anon, authenticated`)
+      expect(statements, name).toContain(`grant execute on function public.${name}(${sig}) to service_role`)
+    }
+  })
+})
