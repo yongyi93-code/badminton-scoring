@@ -144,3 +144,15 @@ export function seatExpired(
   if (now - s.lastActive >= IDLE_MS) return 'idle'
   return null
 }
+
+/**
+ * 这条线索现在该不该提醒持有人：
+ *   跟进（followup）的日期是今天（马来西亚）或更早 → 'followup'
+ *   约看房（appt）还没到、且在接下来 24 小时内 → 'appt'
+ * room（给 agent 看）和 sales-office 的 tick（推送）用同一份定义。
+ */
+export function dueReminder(l: Lead, now: number): 'followup' | 'appt' | null {
+  if (l.result === 'followup' && l.followOn && l.followOn <= mytDate(now)) return 'followup'
+  if (l.result === 'appt' && l.apptAt !== null && l.apptAt >= now && l.apptAt - now <= 86400_000) return 'appt'
+  return null
+}

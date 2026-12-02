@@ -38,8 +38,8 @@ import { callerUid, CORS, describe, getAdmin, json, type Admin } from '../_share
 import { hashKey } from '../_shared/office.ts'
 import {
   applyResult,
+  dueReminder,
   MAX_HELD,
-  mytDate,
   normalizePhone,
   releasePatch,
   type Result,
@@ -78,7 +78,6 @@ const RESULTS: Result[] = ['npu', 'followup', 'appt', 'not_interested', 'others'
 const MAX_NOTE = 500
 const MAX_NAME = 40
 const MAX_TEXT = 100
-const DAY = 86400_000
 /** 加入码：8 位，大写字母和数字，没有 0 O 1 I */
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
@@ -244,7 +243,6 @@ async function room(c: Ctx) {
   const mine: Record<string, unknown>[] = []
   const views: Record<string, unknown>[] = []
   const reminders: { leadId: string; kind: 'followup' | 'appt'; at: string | number }[] = []
-  const today = mytDate(c.now)
   for (const r of held) {
     const l = rowToLead(r)
     const item: Record<string, unknown> = {
@@ -263,12 +261,9 @@ async function room(c: Ctx) {
       }
     }
     mine.push(item)
-    if (l.result === 'followup' && l.followOn && l.followOn <= today) {
-      reminders.push({ leadId: r.id, kind: 'followup', at: l.followOn })
-    }
-    if (l.result === 'appt' && l.apptAt !== null && l.apptAt >= c.now && l.apptAt - c.now <= DAY) {
-      reminders.push({ leadId: r.id, kind: 'appt', at: l.apptAt })
-    }
+    const due = dueReminder(l, c.now)
+    if (due === 'followup') reminders.push({ leadId: r.id, kind: 'followup', at: l.followOn as string })
+    if (due === 'appt') reminders.push({ leadId: r.id, kind: 'appt', at: l.apptAt as number })
   }
   if (views.length > 0) check(await c.admin.from('sales_phone_views').insert(views), '记看号码失败')
 

@@ -67,6 +67,7 @@ export function createClient(_url: string, _key: string) {
     const eqs: [string, unknown][] = []
     const ises: [string, unknown][] = []
     const ins: [string, unknown[]][] = []
+    const cmps: [string, 'lt' | 'lte' | 'gte', unknown][] = []
     const filters: [string, unknown][] = []
     let deleting = false
     let orderCol: string | null = null
@@ -84,6 +85,12 @@ export function createClient(_url: string, _key: string) {
           eqs.every(([c, v]) => r[c] === v) &&
           ises.every(([c, v]) => (r[c] ?? null) === v) &&
           ins.every(([c, vs]) => vs.includes(r[c])) &&
+          cmps.every(([c, op, v]) => {
+            const a = Date.parse(String(r[c]))
+            const b = Date.parse(String(v))
+            if (!Number.isFinite(a)) return false
+            return op === 'lt' ? a < b : op === 'lte' ? a <= b : a >= b
+          }) &&
           filters.every(([path, v]) => {
             const m = /^(\w+)->>(.+)$/.exec(path)
             return m ? ((r[m[1]] ?? {}) as Row)[m[2]] === v : true
@@ -153,6 +160,19 @@ export function createClient(_url: string, _key: string) {
       /** is(列, null)：没有这一列的行也算 null（和 Postgres 一样） */
       is: (c: string, v: unknown) => {
         ises.push([c, v])
+        return api
+      },
+      /** 时间比较：只给时间戳列用（ISO 字符串） */
+      lt: (c: string, v: unknown) => {
+        cmps.push([c, 'lt', v])
+        return api
+      },
+      lte: (c: string, v: unknown) => {
+        cmps.push([c, 'lte', v])
+        return api
+      },
+      gte: (c: string, v: unknown) => {
+        cmps.push([c, 'gte', v])
         return api
       },
       in: (c: string, vs: unknown[]) => {
