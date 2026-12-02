@@ -7,6 +7,7 @@ import {
   ageText,
   apptAtMs,
   followOnChoices,
+  newPoolIds,
   resultLabel,
   SalesError,
   salesCall,
@@ -18,6 +19,7 @@ import {
   type RoomData,
 } from '@/lib/sales'
 import { useVisiblePoll } from '@/lib/useVisiblePoll'
+import { beep, isMuted, setMuted, unlockAudio } from '@/lib/salesBeep'
 
 /* ------------------------------------------------------------------ *
  * 销售室
@@ -25,6 +27,8 @@ import { useVisiblePoll } from '@/lib/useVisiblePoll'
  * 上面是舞台（3D 办公室，见 SalesStage；画不了就是 6 个座位格子），
  * 坐下之后下面才有池子和「我的顾客」。池子里只有项目和多久 ——
  * 号码只在「我的顾客」里出现（服务端也只在坐着的时候给）。
+ * 站起来之后手上还有的顾客照样列出来（没有号码），可以报结果、放回池子。
+ * 池子里来了新顾客「叮」一声（碰过页面之后才响；可以静音，记在这台机器上）。
  * ------------------------------------------------------------------ */
 
 const POLL_MS = 10_000
@@ -38,6 +42,9 @@ export function SalesRoom({ officeId }: { officeId: string }) {
   const [others, setOthers] = useState<OfficeItem[]>([])
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [muted, setMutedState] = useState(isMuted)
+  /* 上一轮池子里有哪些（null = 还没坐着读过，第一轮不响） */
+  const poolSeen = useRef<Set<string> | null>(null)
 
   /* 这一轮之后有没有碰过屏幕：poll 带上 active，服务端靠它判断 idle */
   const touched = useRef(false)
@@ -48,6 +55,7 @@ export function SalesRoom({ officeId }: { officeId: string }) {
     alive.current = true
     const mark = () => {
       touched.current = true
+      unlockAudio()
     }
     window.addEventListener('pointerdown', mark, true)
     window.addEventListener('keydown', mark, true)
@@ -80,6 +88,11 @@ export function SalesRoom({ officeId }: { officeId: string }) {
       const r = await salesCall<RoomData>('room', { officeId, active })
       if (!alive.current) return
       seated.current = r.mySeat !== null
+      if (r.mySeat === null) poolSeen.current = null
+      else {
+        if (newPoolIds(poolSeen.current, r.pool).length > 0) beep()
+        poolSeen.current = new Set(r.pool.map((p) => p.id))
+      }
       setRoom(r)
     } catch (e) {
       if (alive.current) fail(e)
@@ -127,6 +140,7 @@ export function SalesRoom({ officeId }: { officeId: string }) {
             <SalesStage
               seats={room.seats}
               scene={room.scene}
+              legacyFull={room.legacyFull === true}
               seatAction={(s) =>
                 room.mySeat === null && s.seat === firstFree ? (
                   <Button size="sm" variant="primary" disabled={busy} onClick={() => sit(s.seat)}>
@@ -154,8 +168,33 @@ export function SalesRoom({ officeId }: { officeId: string }) {
               </Card>
             )}
 
+            {room.mySeat === null && mine.length > 0 && (
+              <>
+                <Reminders room={room} />
+                <SectionTitle>{t(`还在我手上 ${mine.length}`, `Still mine ${mine.length}`)}</SectionTitle>
+                <p className="text-ink-500 text-sm">
+                  {t('坐下才看得到号码；没坐着也可以报结果、放回池子', 'Sit down to see the numbers. You can still record a result or put one back.')}
+                </p>
+                {mine.map((m) => (
+                  <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onDone={load} onError={fail} />
+                ))}
+              </>
+            )}
+
             {room.mySeat !== null && (
               <>
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="tertiary"
+                    onClick={() => {
+                      setMuted(!muted)
+                      setMutedState(!muted)
+                    }}
+                  >
+                    {muted ? t('🔕 新顾客不响', '🔕 Sound off') : t('🔔 新顾客会响', '🔔 Sound on')}
+                  </Button>
+                </div>
                 <Reminders room={room} />
 
                 <SectionTitle>{t(`我的顾客 ${mine.length}/5`, `My customers ${mine.length}/5`)}</SectionTitle>
@@ -309,8 +348,12 @@ function MineCard({
       )}
       {pick === 'appt' && (
         <div className="flex gap-2">
-          <input type="date" className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} aria-label={t('约见日期', 'Date')} />
-          <input type="time" className={inputClass} value={time} onChange={(e) => setTime(e.target.value)} aria-label={t('约见时间', 'Time')} />
+          <div className="min-w-0 flex-1">
+            <input type="date" className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} aria-label={t('约见日期', 'Date')} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <input type="time" className={inputClass} value={time} onChange={(e) => setTime(e.target.value)} aria-label={t('约见时间', 'Time')} />
+          </div>
         </div>
       )}
       {pick === 'others' && (

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useT } from '@/lib/i18n'
+import { useT, useLang } from '@/lib/i18n'
+import { SalesStage } from '@/components/SalesStage'
 import { useNav } from '@/store/useNav'
 import { useAuth } from '@/store/useAuth'
-import { Body, Button, Card, EmptyState, Field, Pill, Screen, Segmented, SectionTitle, Toast, TopBar, inputClass } from '@/components/ui'
+import { Body, Button, Card, EmptyState, Field, Screen, Segmented, SectionTitle, Toast, TopBar, inputClass } from '@/components/ui'
 import {
   ageText,
   assignOptions,
+  leaderSeats,
   resultLabel,
   SalesError,
   salesCall,
@@ -19,7 +21,8 @@ import { useVisiblePoll } from '@/lib/useVisiblePoll'
 /* ------------------------------------------------------------------ *
  * 组长的管理屏
  *
- * 所有线索（带号码）、谁坐着、谁拿了什么、谁看过哪个号码。
+ * 所有线索（带号码）、谁坐着（舞台上头顶写着今天拿了几个、记了几个）、
+ * 谁拿了什么、谁看过哪个号码。
  * 10 秒刷新一次，页面藏起来就停。组长自己不坐、不拿 ——
  * 想让谁跟，用「分配」。
  * ------------------------------------------------------------------ */
@@ -31,6 +34,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
   const back = useNav((s) => s.back)
   const replace = useNav((s) => s.replace)
   const { session } = useAuth()
+  const { lang } = useLang()
   const [data, setData] = useState<LeaderData | null>(null)
   const [filter, setFilter] = useState<Filter>('pool')
   const [msg, setMsg] = useState<string | null>(null)
@@ -98,7 +102,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
     const l = data?.leads.find((x) => x.id === id)
     return l ? l.name || l.project || l.phone : ''
   }
-  const seated = (data?.seats ?? []).filter((s) => s.name !== null)
+  const stageSeats = leaderSeats(data?.seats ?? [], data?.counts, lang === 'en')
 
   return (
     <Screen>
@@ -109,19 +113,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
         ) : (
           <>
             <SectionTitle>{t('现在坐着的', 'Seated now')}</SectionTitle>
-            <Card>
-              {seated.length === 0 ? (
-                <p className="text-ink-500 text-sm">{t('没有人', 'Nobody')}</p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {seated.map((s) => (
-                    <Pill key={s.seat} tone="success">
-                      {s.seat} · {s.name || t('有人', 'Someone')}
-                    </Pill>
-                  ))}
-                </div>
-              )}
-            </Card>
+            <SalesStage seats={stageSeats} scene={data.scene ?? null} legacyFull={data.legacyFull === true} />
 
             <SectionTitle>{t('顾客', 'Leads')}</SectionTitle>
             <Segmented<Filter>
@@ -168,7 +160,10 @@ export function SalesLeader({ officeId }: { officeId: string }) {
                     disabled={busy}
                     onClick={() => {
                       if (!window.confirm(t(`移出 ${m.name}？他手上的顾客会放回池子。`, `Remove ${m.name}? Their leads go back to the pool.`))) return
-                      void act('remove', { uid: m.uid }, () => setRemovedHint(true))
+                      void act('remove', { uid: m.uid }, (r) => {
+                        setRemovedHint(true)
+                        setCode((r as { code?: string }).code ?? null)
+                      })
                     }}
                   >
                     {t('移出', 'Remove')}
@@ -180,7 +175,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
             <SectionTitle>{t('加入 code', 'Join code')}</SectionTitle>
             <Card className="space-y-3">
               {removedHint && (
-                <p className="text-warning-600 text-sm">{t('要换 code，不然他可以用旧 code 再进来', 'Change the code, or he can come back with the old one')}</p>
+                <p className="text-warning-600 text-sm">{t('已经换了新 code，旧 code 不能再用。把新 code 发给还要加入的人', 'The code was changed; the old one no longer works. Send the new code to people still joining')}</p>
               )}
               <Button
                 block
@@ -223,7 +218,10 @@ export function SalesLeader({ officeId }: { officeId: string }) {
 const ageAgo = (at: number) => `${ageText((Date.now() - at) / 60_000)}前`
 
 function stateLine(l: LeaderLead, t: ReturnType<typeof useT>): string {
-  if (l.state === 'pool') return t(`在池子 · ${l.receivedAt ? ageAgo(l.receivedAt) : ''}`, `In pool · ${l.receivedAt ? ageAgo(l.receivedAt) : ''}`)
+  if (l.state === 'pool') {
+    const since = l.pooledAt ?? l.receivedAt
+    return t(`在池子 · ${since ? ageAgo(since) : ''}`, `In pool · ${since ? ageAgo(since) : ''}`)
+  }
   if (l.state === 'bin') return t('垃圾桶', 'Bin')
   const who = l.holderName || t('有人', 'Someone')
   return `${who}${l.assigned ? t('（分配）', ' (assigned)') : ''} · ${l.result ? resultLabel(l.result) : t('还没报结果', 'no result yet')}`

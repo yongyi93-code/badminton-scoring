@@ -86,3 +86,33 @@ describe('fix round 1', () => {
     expect(await errorCodeOf(new Error('Failed to fetch'))).toBe('network')
   })
 })
+
+describe('final fix wave helpers', () => {
+  it('countLabel / leaderSeats put today’s numbers over the head', async () => {
+    const { countLabel, leaderSeats } = await import('@/lib/sales')
+    expect(countLabel('Ali', { took: 3, logged: 2 })).toBe('Ali · 拿3 记2')
+    expect(countLabel('Ali', undefined)).toBe('Ali')
+    expect(countLabel('Ali', { took: 1, logged: 0 }, true)).toBe('Ali · took 1 · logged 0')
+    const seats = [
+      { seat: 1, uid: 'u1', name: 'Ali' },
+      { seat: 2, uid: null, name: null },
+      { seat: 3, uid: 'u3', name: 'Bee' },
+    ]
+    expect(leaderSeats(seats, { u1: { took: 3, logged: 2 } })).toEqual([
+      { seat: 1, name: 'Ali · 拿3 记2', me: false },
+      { seat: 2, name: null, me: false },
+      { seat: 3, name: 'Bee', me: false },
+    ])
+  })
+
+  it('newPoolIds: nothing on the first poll, then only new ids', async () => {
+    const { newPoolIds } = await import('@/lib/sales')
+    const pool = [
+      { id: 'a', project: '', ageMin: 0 },
+      { id: 'b', project: '', ageMin: 0 },
+    ]
+    expect(newPoolIds(null, pool)).toEqual([])
+    expect(newPoolIds(new Set(['a']), pool)).toEqual(['b'])
+    expect(newPoolIds(new Set(['a', 'b']), pool)).toEqual([])
+  })
+})

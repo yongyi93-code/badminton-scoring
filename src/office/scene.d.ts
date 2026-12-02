@@ -15,7 +15,7 @@ export type SeatedHuman = { seat: number; name: string; me: boolean }
 
 export const SALES_SEATS: { seat: number; x: number; z: number; p: [number, number]; face: number }[]
 
-export function init(container: HTMLElement, labels: HTMLElement, opts?: { remote?: boolean }): void
+export function init(container: HTMLElement, labels: HTMLElement, opts?: { remote?: boolean; full?: boolean }): void
 export function update(state: SceneState): void
 export function focusRoom(key: string): void
 export function setHumans(seated: SeatedHuman[]): void

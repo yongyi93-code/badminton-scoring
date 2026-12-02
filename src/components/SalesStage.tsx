@@ -14,22 +14,29 @@ import type { Office } from '@/office/mount'
  * scene 是服务端的 office.scene_state（{ agents: { id: 状态 } }），
  * 翻成场景 update() 要的样子再喂进去。
  *
+ * legacyFull：组长设了「旧客户全开」才画完整装修的办公室，不然是基础办公室；
+ * 变了就重新搭一次场景。
+ *
  * 手机上：舞台固定高度；平时手指滑过去是滚页面，按「转动视角」才转镜头。
  * ------------------------------------------------------------------ */
 
 export type SalesStageProps = {
   seats: SeatItem[]
   scene: object | null
+  /** 完整装修（offices.legacy_full）；不给 = 基础办公室 */
+  legacyFull?: boolean
   /** 座位上的动作（第一个空座位上摆「去销售部」按钮） */
   seatAction?: (seat: SeatItem) => ReactNode
 }
 
 type Mode = 'loading' | '3d' | 'tiles'
 
-export function SalesStage({ seats, scene, seatAction }: SalesStageProps) {
+export function SalesStage({ seats, scene, legacyFull = false, seatAction }: SalesStageProps) {
   const t = useT()
   const [mode, setMode] = useState<Mode>(() => (webglOk() ? 'loading' : 'tiles'))
   const [interact, setInteract] = useState(false)
+  /* 每搭好一次场景 +1：重新搭之后把人和状态再喂一遍 */
+  const [built, setBuilt] = useState(0)
   const stageRef = useRef<HTMLDivElement>(null)
   const labelsRef = useRef<HTMLDivElement>(null)
   const officeRef = useRef<Office | null>(null)
@@ -41,8 +48,9 @@ export function SalesStage({ seats, scene, seatAction }: SalesStageProps) {
     import('@/office/mount')
       .then(({ mountOffice }) => {
         if (gone || !stageRef.current || !labelsRef.current) return
-        officeRef.current = mountOffice(stageRef.current, labelsRef.current)
+        officeRef.current = mountOffice(stageRef.current, labelsRef.current, { full: legacyFull })
         setMode('3d')
+        setBuilt((n) => n + 1)
       })
       .catch(() => {
         if (!gone) setMode('tiles')
@@ -52,7 +60,7 @@ export function SalesStage({ seats, scene, seatAction }: SalesStageProps) {
       officeRef.current?.dispose()
       officeRef.current = null
     }
-  }, [want3d])
+  }, [want3d, legacyFull])
 
   const someone = t('有人', 'Someone')
   useEffect(() => {
@@ -60,7 +68,7 @@ export function SalesStage({ seats, scene, seatAction }: SalesStageProps) {
     if (mode !== '3d' || !office) return
     office.update(toOfficeState(scene))
     office.setHumans(humansOf(seats, someone))
-  }, [mode, scene, seats, someone])
+  }, [mode, scene, seats, someone, built])
 
   const done = () => {
     setInteract(false)

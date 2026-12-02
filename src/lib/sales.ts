@@ -33,6 +33,8 @@ export type RoomData = {
   mine: MineItem[]
   reminders: Reminder[]
   scene: object | null
+  /** 组长设了「旧客户全开」：舞台画完整装修的办公室；否则是基础办公室 */
+  legacyFull?: boolean
 }
 
 export type LeaderLead = {
@@ -47,6 +49,8 @@ export type LeaderLead = {
   holderName: string | null
   assigned: boolean
   receivedAt: number | null
+  /** 最近一次进池子的时间（没有就是 receivedAt） */
+  pooledAt?: number | null
   claimedAt: number | null
   resultAt: number | null
   followOn: string | null
@@ -58,8 +62,13 @@ export type LeaderData = {
   seats: { seat: number; uid: string | null; name: string | null }[]
   members: { uid: string; name: string; removed: boolean }[]
   views: { leadId: string; name: string; at: number | null }[]
+  /** 坐着的人今天（马来西亚日期）拿了几个、记了几个 */
+  counts?: Record<string, DayCount>
+  scene?: object | null
+  legacyFull?: boolean
   code: string | null
 }
+export type DayCount = { took: number; logged: number }
 
 export class SalesError extends Error {
   code: string
@@ -240,4 +249,29 @@ export function assignOptions(
   if (selfUid) out.push({ uid: selfUid, name: selfLabel })
   for (const m of members) if (!m.removed && m.uid !== selfUid) out.push({ uid: m.uid, name: m.name })
   return out
+}
+
+/** 组长屏头上的名字：`Ali · 拿3 记2`（没有数就只是名字） */
+export function countLabel(name: string, c: DayCount | undefined, en = false): string {
+  if (!c) return name
+  return en ? `${name} · took ${c.took} · logged ${c.logged}` : `${name} · 拿${c.took} 记${c.logged}`
+}
+
+/** 组长那一屏的座位 → 舞台的座位：名字带上今天的数 */
+export function leaderSeats(
+  seats: LeaderData['seats'],
+  counts: LeaderData['counts'],
+  en = false,
+): SeatItem[] {
+  return seats.map((s) => ({
+    seat: s.seat,
+    name: s.name === null ? null : countLabel(s.name, s.uid ? counts?.[s.uid] : undefined, en),
+    me: false,
+  }))
+}
+
+/** 池子里新出现的线索（上一轮没有的）；第一轮（prev = null）不算新 */
+export function newPoolIds(prev: Set<string> | null, pool: PoolItem[]): string[] {
+  if (!prev) return []
+  return pool.filter((p) => !prev.has(p.id)).map((p) => p.id)
 }
