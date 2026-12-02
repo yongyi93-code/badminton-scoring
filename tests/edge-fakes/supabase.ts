@@ -60,10 +60,12 @@ export const fake = {
 export function createClient(_url: string, _key: string) {
   const mk = (table: string) => {
     const eqs: [string, unknown][] = []
+    const ises: [string, unknown][] = []
     const ins: [string, unknown[]][] = []
     const filters: [string, unknown][] = []
     let deleting = false
     let orderCol: string | null = null
+    let orderAsc = true
     let span: [number, number] | null = null
     let headCount = false
     let inserting: Row[] | null = null
@@ -75,6 +77,7 @@ export function createClient(_url: string, _key: string) {
       all().filter(
         (r) =>
           eqs.every(([c, v]) => r[c] === v) &&
+          ises.every(([c, v]) => (r[c] ?? null) === v) &&
           ins.every(([c, vs]) => vs.includes(r[c])) &&
           filters.every(([path, v]) => {
             const m = /^(\w+)->>(.+)$/.exec(path)
@@ -124,7 +127,8 @@ export function createClient(_url: string, _key: string) {
       let out = rows()
       if (orderCol) {
         const c = orderCol
-        out = [...out].sort((x, y) => String(x[c]).localeCompare(String(y[c])))
+        const dir = orderAsc ? 1 : -1
+        out = [...out].sort((x, y) => dir * String(x[c]).localeCompare(String(y[c])))
       }
       if (span) out = out.slice(span[0], span[1] + 1)
       if (fake.maxRows !== null) out = out.slice(0, fake.maxRows)
@@ -140,6 +144,11 @@ export function createClient(_url: string, _key: string) {
         eqs.push([c, v])
         return api
       },
+      /** is(列, null)：没有这一列的行也算 null（和 Postgres 一样） */
+      is: (c: string, v: unknown) => {
+        ises.push([c, v])
+        return api
+      },
       in: (c: string, vs: unknown[]) => {
         ins.push([c, vs])
         return api
@@ -148,8 +157,9 @@ export function createClient(_url: string, _key: string) {
         filters.push([path, v])
         return api
       },
-      order: (c: string) => {
+      order: (c: string, opts?: { ascending?: boolean }) => {
         orderCol = c
+        orderAsc = opts?.ascending ?? true
         return api
       },
       range: (from: number, to: number) => {
@@ -218,4 +228,77 @@ export function createClient(_url: string, _key: string) {
       },
     },
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * 销售部那三个数据库函数（036 的 sales_claim / sales_sit / sales_stand）的假身
+ *
+ * 照 SQL 的规矩写：认领只数自己领的（assigned = false），满了 'full'，
+ * 不在池里 / 不是这个办公室 'taken'，认领时清掉上一个持有人留下的字段；
+ * 坐下先放掉这个人在任何办公室的旧座位（出勤记 'moved'），目标座位被别人
+ * 占着就 'taken' 而旧座位不动；站起来删座位、关出勤。now() 用 Date.now()，
+ * 测试里假时钟拨到哪就是哪。用例里 fake.rpcs = { ...salesRpcs } 摆上。
+ * ------------------------------------------------------------------ */
+const nowIso = () => new Date(Date.now()).toISOString()
+const tbl = (name: string) => (fake.db[name] ??= [])
+
+export const salesRpcs: Record<string, (args: Record<string, unknown>) => unknown> = {
+  sales_claim: (a) => {
+    const { p_uid, p_office, p_lead, p_max } = a as {
+      p_uid: string
+      p_office: string
+      p_lead: string
+      p_max: number
+    }
+    const leads = tbl('sales_leads')
+    const n = leads.filter(
+      (l) => l.office_id === p_office && l.holder === p_uid && l.state === 'held' && l.assigned === false,
+    ).length
+    if (n >= p_max) return 'full'
+    const l = leads.find((x) => x.id === p_lead && x.office_id === p_office && x.state === 'pool')
+    if (!l) return 'taken'
+    const now = nowIso()
+    Object.assign(l, {
+      state: 'held',
+      holder: p_uid,
+      claimed_at: now,
+      last_touch: now,
+      assigned: false,
+      result: null,
+      result_at: null,
+      follow_on: null,
+      appt_at: null,
+    })
+    tbl('sales_events').push({ office_id: p_office, lead_id: p_lead, uid: p_uid, kind: 'claim', at: now })
+    return 'ok'
+  },
+  sales_sit: (a) => {
+    const { p_uid, p_office, p_seat } = a as { p_uid: string; p_office: string; p_seat: number }
+    const seats = tbl('sales_seats')
+    if (seats.some((s) => s.office_id === p_office && s.seat === p_seat && s.uid !== p_uid)) return 'taken'
+    const now = nowIso()
+    fake.db.sales_seats = seats.filter((s) => s.uid !== p_uid)
+    for (const r of tbl('sales_attendance')) {
+      if (r.uid === p_uid && r.stood_at == null) Object.assign(r, { stood_at: now, reason: 'moved' })
+    }
+    fake.db.sales_seats.push({
+      office_id: p_office,
+      seat: p_seat,
+      uid: p_uid,
+      sat_at: now,
+      last_seen: now,
+      last_active: now,
+    })
+    tbl('sales_attendance').push({ office_id: p_office, uid: p_uid, sat_at: now, stood_at: null, reason: null })
+    return 'ok'
+  },
+  sales_stand: (a) => {
+    const { p_uid, p_reason } = a as { p_uid: string; p_reason: string }
+    const now = nowIso()
+    fake.db.sales_seats = tbl('sales_seats').filter((s) => s.uid !== p_uid)
+    for (const r of tbl('sales_attendance')) {
+      if (r.uid === p_uid && r.stood_at == null) Object.assign(r, { stood_at: now, reason: p_reason })
+    }
+    return null
+  },
 }

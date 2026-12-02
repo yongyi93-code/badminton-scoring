@@ -1,0 +1,123 @@
+/* ------------------------------------------------------------------ *
+ * 销售部（sales 函数）查库的零件：办公室、成员、座位、线索怎么读，
+ * 谁算组长 / 成员，给客户端的短错误码（Fail）。
+ *
+ * 从 sales/index.ts 拆出来只是为了那个文件不太长；Task 4 也可以用。
+ * ------------------------------------------------------------------ */
+
+import { describe, type Admin } from './admin.ts'
+import { SEATS } from './sales.ts'
+import { unseal } from './seal.ts'
+import type { LeadRow } from './salesSweep.ts'
+
+/** 给客户端的错：状态码 + 短代码。别的异常一律 500 server */
+export class Fail {
+  constructor(
+    public status: number,
+    public code: string,
+  ) {}
+}
+export const fail = (status: number, code: string): never => {
+  throw new Fail(status, code)
+}
+
+export const isUuid = (v: unknown): v is string =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+
+export const iso = (t: number) => new Date(t).toISOString()
+
+export function check<T>(res: { data: T; error: { message: string } | null }, what: string): T {
+  if (res.error) throw new Error(`${what}：${res.error.message}`)
+  return res.data
+}
+
+/** 解不开的密文不该把整屏弄挂：记日志、当作没有 */
+export async function open(s: unknown, key: string): Promise<string | null> {
+  if (typeof s !== 'string' || !s) return null
+  try {
+    return await unseal(s, key)
+  } catch (e) {
+    console.error('解不开密文:', describe(e))
+    return null
+  }
+}
+
+export type OfficeRow = { id: string; owner_uid: string; name: string | null; scene_state: unknown }
+export type MemberRow = { office_id: string; uid: string; display_name: string; removed_at: string | null }
+export type SeatRow = { office_id: string; seat: number; uid: string; last_seen: string; last_active: string }
+
+export async function officeById(admin: Admin, id: string): Promise<OfficeRow | null> {
+  return check(
+    await admin.from('offices').select('id, owner_uid, name, scene_state').eq('id', id).maybeSingle(),
+    '读办公室失败',
+  ) as OfficeRow | null
+}
+
+export async function ownedOffice(admin: Admin, uid: string): Promise<OfficeRow | null> {
+  return check(
+    await admin.from('offices').select('id, owner_uid, name, scene_state').eq('owner_uid', uid).maybeSingle(),
+    '读办公室失败',
+  ) as OfficeRow | null
+}
+
+export async function membersOf(admin: Admin, officeId: string): Promise<MemberRow[]> {
+  return (check(
+    await admin.from('office_members').select('office_id, uid, display_name, removed_at').eq('office_id', officeId),
+    '读成员失败',
+  ) ?? []) as MemberRow[]
+}
+
+/** 组长 / 成员 / 都不是。被移出的算不是 */
+export async function roleIn(admin: Admin, officeId: string, uid: string): Promise<'leader' | 'agent' | null> {
+  const office = await officeById(admin, officeId)
+  if (!office) return null
+  if (office.owner_uid === uid) return 'leader'
+  const m = check(
+    await admin
+      .from('office_members')
+      .select('removed_at')
+      .eq('office_id', officeId)
+      .eq('uid', uid)
+      .maybeSingle(),
+    '读成员失败',
+  ) as { removed_at: string | null } | null
+  return m && !m.removed_at ? 'agent' : null
+}
+
+export async function requireMember(admin: Admin, officeId: string, uid: string) {
+  const role = await roleIn(admin, officeId, uid)
+  if (!role) fail(403, 'not-member')
+  return role!
+}
+
+export async function seatOf(admin: Admin, uid: string): Promise<SeatRow | null> {
+  return check(
+    await admin.from('sales_seats').select('office_id, seat, uid, last_seen, last_active').eq('uid', uid).maybeSingle(),
+    '读座位失败',
+  ) as SeatRow | null
+}
+
+export async function seatsIn(admin: Admin, officeId: string): Promise<SeatRow[]> {
+  return (check(
+    await admin.from('sales_seats').select('office_id, seat, uid, last_seen, last_active').eq('office_id', officeId),
+    '读座位失败',
+  ) ?? []) as SeatRow[]
+}
+
+export async function leadById(admin: Admin, id: string): Promise<LeadRow | null> {
+  const r = check(
+    await admin.from('sales_leads').select('*').eq('id', id).eq('purged', false).maybeSingle(),
+    '读线索失败',
+  ) as LeadRow | null
+  return r
+}
+
+/** 6 个座位，空的 name = null */
+export function seatList(seats: SeatRow[], names: Map<string, string>) {
+  return Array.from({ length: SEATS }, (_, i) => {
+    const s = seats.find((x) => Number(x.seat) === i + 1)
+    return { seat: i + 1, uid: s?.uid ?? null, name: s ? (names.get(s.uid) ?? '') : null }
+  })
+}
+
+export const nameMap = (members: MemberRow[]) => new Map(members.map((m) => [m.uid, m.display_name]))

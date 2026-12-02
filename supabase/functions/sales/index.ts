@@ -1,0 +1,629 @@
+/* ------------------------------------------------------------------ *
+ * 销售部（agents 和组长）
+ *
+ * 地产 agent 用组长给的码加入组长的办公室，坐 6 个座位中的一个，从池子里
+ * 认领客户线索（lead）、报结果；组长看得到全部。客户端碰不到 036 的任何
+ * 一张表，全部读写都走这里。
+ *
+ *   POST /sales   Authorization: Bearer <用户的登录令牌>
+ *   body { action, ... }   → 200 结果 | 4xx { error: <短代码> } | 500 { error: 'server' }
+ *
+ * Agent：
+ *   offices                          → { offices: { id, name, role }[] }   自己当组长的排第一
+ *   join    { code, displayName }    → { officeId }   404 bad-code / 400 need-name
+ *   room    { officeId, active }     → { seats, mySeat, pool, mine, reminders, scene }
+ *                                      先收过期的座位和线索；坐着才看得到池子和名字号码，
+ *                                      每露出一个号码记一行 sales_phone_views
+ *   sit     { officeId, seat }       → { ok }   409 taken
+ *   stand                            → { ok }
+ *   claim   { leadId }               → { ok }   403 not-seated / 409 taken / full
+ *   result  { leadId, result, note?, followOn?, apptAt? } → { ok }   400 规则的错
+ *   release { leadId }               → { ok }   持有人或组长
+ *
+ * 组长（offices.owner_uid 是自己，不然 403 not-leader）：
+ *   leader  { officeId }  → { leads, seats, members, views, code: null }
+ *   assign  { leadId, uid }   restore { leadId }   add { name, phone, project }
+ *   code    → { code }（只回这一次，库里只存哈希）   remove { uid }
+ *
+ * 不是成员（或被移出）的人碰办公室：403 not-member。
+ * 名字和号码在库里是密文（_shared/seal.ts），钥匙是 SALES_KEY；
+ * 没设（或短于 32 字符）每一下都 500，原因只进日志。
+ *
+ * -------------------------------------------------------------------
+ * 部署：supabase functions deploy sales          （网关验 JWT，保持默认）
+ *       supabase secrets set SALES_KEY=<32+ 个随机字符>   设了别再换
+ * ------------------------------------------------------------------ */
+
+import { callerUid, CORS, describe, getAdmin, json, type Admin } from '../_shared/admin.ts'
+import { hashKey } from '../_shared/office.ts'
+import {
+  applyResult,
+  MAX_HELD,
+  mytDate,
+  normalizePhone,
+  releasePatch,
+  type Result,
+  SEATS,
+} from '../_shared/sales.ts'
+import { phoneHash, seal } from '../_shared/seal.ts'
+import { ms, patchToRow, rowToLead, sweepOffice, type LeadRow } from '../_shared/salesSweep.ts'
+import {
+  check,
+  Fail,
+  fail,
+  isUuid,
+  iso,
+  leadById,
+  membersOf,
+  nameMap,
+  officeById,
+  type MemberRow,
+  type OfficeRow,
+  open,
+  ownedOffice,
+  requireMember,
+  roleIn,
+  seatList,
+  seatOf,
+  seatsIn,
+} from '../_shared/salesDb.ts'
+
+/* ------------------------------------------------------------------ *
+ * 小零件
+ * ------------------------------------------------------------------ */
+
+type Ctx = { admin: Admin; uid: string; key: string; now: number; body: Record<string, unknown> }
+
+const RESULTS: Result[] = ['npu', 'followup', 'appt', 'not_interested', 'others']
+const MAX_NOTE = 500
+const MAX_NAME = 40
+const MAX_TEXT = 100
+const DAY = 86400_000
+/** 加入码：8 位，大写字母和数字，没有 0 O 1 I */
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+function officeIdOf(body: Record<string, unknown>): string {
+  const v = body.officeId
+  if (typeof v !== 'string' || !v || v.length > 64) fail(400, 'bad-office')
+  return v as string
+}
+
+function leadIdOf(body: Record<string, unknown>): string {
+  if (!isUuid(body.leadId)) fail(400, 'bad-lead')
+  return body.leadId as string
+}
+
+function newCode(): string {
+  let out = ''
+  while (out.length < 8) {
+    /* 256 = 8 × 32，直接取模没有偏差 */
+    for (const b of crypto.getRandomValues(new Uint8Array(8))) {
+      if (out.length < 8) out += CODE_CHARS[b % CODE_CHARS.length]
+    }
+  }
+  return out
+}
+
+async function requireLeader(c: Ctx): Promise<OfficeRow> {
+  const office = await ownedOffice(c.admin, c.uid)
+  if (!office) fail(403, 'not-leader')
+  return office!
+}
+
+async function event(
+  c: Ctx,
+  officeId: string,
+  leadId: string | null,
+  uid: string | null,
+  kind: string,
+  extra: { result?: string | null; note?: string | null } = {},
+) {
+  check(
+    await c.admin.from('sales_events').insert({
+      office_id: officeId,
+      lead_id: leadId,
+      uid,
+      kind,
+      result: extra.result ?? null,
+      note: extra.note ?? null,
+      at: iso(c.now),
+    }),
+    '记事件失败',
+  )
+}
+
+/**
+ * 有条件地改一条 held 的线索：只有它还是 held、还在 holder 手上才改。
+ * 返回是不是真改到了（两个人同时点，只有一个改到）
+ */
+async function updateHeld(c: Ctx, id: string, holder: string, patch: Record<string, unknown>) {
+  const rows = check(
+    await c.admin.from('sales_leads').update(patch).eq('id', id).eq('state', 'held').eq('holder', holder).select('id'),
+    '改线索失败',
+  ) as unknown[] | null
+  return (rows ?? []).length > 0
+}
+
+/* ------------------------------------------------------------------ *
+ * Agent
+ * ------------------------------------------------------------------ */
+
+async function offices(c: Ctx) {
+  const out: { id: string; name: string; role: 'leader' | 'agent' }[] = []
+  const own = await ownedOffice(c.admin, c.uid)
+  if (own) out.push({ id: own.id, name: own.name ?? '', role: 'leader' })
+  const mine = ((check(
+    await c.admin.from('office_members').select('office_id, removed_at').eq('uid', c.uid),
+    '读成员失败',
+  ) ?? []) as MemberRow[]).filter((m) => !m.removed_at && m.office_id !== own?.id)
+  if (mine.length > 0) {
+    const rows = (check(
+      await c.admin.from('offices').select('id, name').in('id', mine.map((m) => m.office_id)),
+      '读办公室失败',
+    ) ?? []) as { id: string; name: string | null }[]
+    for (const r of rows) out.push({ id: r.id, name: r.name ?? '', role: 'agent' })
+  }
+  return { offices: out }
+}
+
+async function join(c: Ctx) {
+  const name = typeof c.body.displayName === 'string' ? c.body.displayName.trim() : ''
+  if (!name || name.length > MAX_NAME) fail(400, 'need-name')
+  const code = typeof c.body.code === 'string' ? c.body.code.trim().toUpperCase() : ''
+  if (!code || code.length > 32) fail(404, 'bad-code')
+  const hit = check(
+    await c.admin.from('office_join_codes').select('office_id').eq('code_hash', await hashKey(code)).maybeSingle(),
+    '读加入码失败',
+  ) as { office_id: string } | null
+  if (!hit) fail(404, 'bad-code')
+  const officeId = hit!.office_id
+
+  const had = check(
+    await c.admin.from('office_members').select('uid').eq('office_id', officeId).eq('uid', c.uid).maybeSingle(),
+    '读成员失败',
+  )
+  const patch = { display_name: name, removed_at: null }
+  if (had) {
+    check(await c.admin.from('office_members').update(patch).eq('office_id', officeId).eq('uid', c.uid), '改成员失败')
+  } else {
+    const { error } = await c.admin
+      .from('office_members')
+      .insert({ office_id: officeId, uid: c.uid, ...patch, joined_at: iso(c.now) })
+    /* 同一个人同时点了两下：主键撞上，当作已经加入，再改一次名字 */
+    if (error && (error as { code?: string }).code === '23505') {
+      check(await c.admin.from('office_members').update(patch).eq('office_id', officeId).eq('uid', c.uid), '改成员失败')
+    } else if (error) throw new Error(`加成员失败：${error.message}`)
+  }
+  console.log('加入办公室:', c.uid, officeId)
+  return { officeId }
+}
+
+async function room(c: Ctx) {
+  const officeId = officeIdOf(c.body)
+  await requireMember(c.admin, officeId, c.uid)
+  await sweepOffice(c.admin, officeId, c.now)
+
+  const office = await officeById(c.admin, officeId)
+  const seats = await seatsIn(c.admin, officeId)
+  const me = seats.find((s) => s.uid === c.uid) ?? null
+  if (me) {
+    const patch: Record<string, string> = { last_seen: iso(c.now) }
+    if (c.body.active === true) patch.last_active = iso(c.now)
+    check(await c.admin.from('sales_seats').update(patch).eq('uid', c.uid).eq('office_id', officeId), '改座位失败')
+  }
+  const names = nameMap(await membersOf(c.admin, officeId))
+
+  let pool: { id: string; project: string; ageMin: number }[] = []
+  if (me) {
+    const rows = (check(
+      await c.admin
+        .from('sales_leads')
+        .select('id, project, received_at')
+        .eq('office_id', officeId)
+        .eq('state', 'pool')
+        .eq('purged', false),
+      '读池子失败',
+    ) ?? []) as { id: string; project: string; received_at: string }[]
+    pool = rows
+      .map((r) => ({ r, t: ms(r.received_at) ?? c.now }))
+      .sort((a, b) => a.t - b.t)
+      .map(({ r, t }) => ({ id: r.id, project: r.project ?? '', ageMin: Math.max(0, Math.floor((c.now - t) / 60_000)) }))
+  }
+
+  const held = ((check(
+    await c.admin
+      .from('sales_leads')
+      .select('*')
+      .eq('office_id', officeId)
+      .eq('holder', c.uid)
+      .eq('state', 'held')
+      .eq('purged', false),
+    '读线索失败',
+  ) ?? []) as LeadRow[]).sort((a, b) => (ms(a.claimed_at) ?? 0) - (ms(b.claimed_at) ?? 0))
+
+  const mine: Record<string, unknown>[] = []
+  const views: Record<string, unknown>[] = []
+  const reminders: { leadId: string; kind: 'followup' | 'appt'; at: string | number }[] = []
+  const today = mytDate(c.now)
+  for (const r of held) {
+    const l = rowToLead(r)
+    const item: Record<string, unknown> = {
+      id: r.id,
+      project: r.project ?? '',
+      result: l.result,
+      followOn: l.followOn,
+      apptAt: l.apptAt,
+    }
+    if (me) {
+      item.name = (await open(r.name_enc, c.key)) ?? ''
+      const phone = await open(r.phone_enc, c.key)
+      if (phone) {
+        item.phone = phone
+        views.push({ office_id: officeId, lead_id: r.id, uid: c.uid, at: iso(c.now) })
+      }
+    }
+    mine.push(item)
+    if (l.result === 'followup' && l.followOn && l.followOn <= today) {
+      reminders.push({ leadId: r.id, kind: 'followup', at: l.followOn })
+    }
+    if (l.result === 'appt' && l.apptAt !== null && l.apptAt >= c.now && l.apptAt - c.now <= DAY) {
+      reminders.push({ leadId: r.id, kind: 'appt', at: l.apptAt })
+    }
+  }
+  if (views.length > 0) check(await c.admin.from('sales_phone_views').insert(views), '记看号码失败')
+
+  return {
+    seats: seatList(seats, names).map((s) => ({ seat: s.seat, name: s.name, me: s.uid === c.uid })),
+    mySeat: me ? Number(me.seat) : null,
+    pool,
+    mine,
+    reminders,
+    scene: (office?.scene_state ?? null) as object | null,
+  }
+}
+
+async function sit(c: Ctx) {
+  const officeId = officeIdOf(c.body)
+  const seat = c.body.seat
+  if (typeof seat !== 'number' || !Number.isInteger(seat) || seat < 1 || seat > SEATS) fail(400, 'bad-seat')
+  await requireMember(c.admin, officeId, c.uid)
+  const cur = await seatOf(c.admin, c.uid)
+  /* 已经坐在这里：不动，出勤不多记一段 */
+  if (cur && cur.office_id === officeId && Number(cur.seat) === seat) return { ok: true }
+  const res = check(
+    await c.admin.rpc('sales_sit', { p_uid: c.uid, p_office: officeId, p_seat: seat }),
+    'sales_sit 失败',
+  )
+  if (res === 'taken') fail(409, 'taken')
+  if (res !== 'ok') throw new Error(`sales_sit 回了没见过的：${String(res)}`)
+  return { ok: true }
+}
+
+async function stand(c: Ctx) {
+  check(await c.admin.rpc('sales_stand', { p_uid: c.uid, p_reason: 'stand' }), 'sales_stand 失败')
+  return { ok: true }
+}
+
+async function claim(c: Ctx) {
+  const leadId = leadIdOf(c.body)
+  const seat = await seatOf(c.admin, c.uid)
+  if (!seat) fail(403, 'not-seated')
+  const officeId = seat!.office_id
+  await requireMember(c.admin, officeId, c.uid)
+  await sweepOffice(c.admin, officeId, c.now)
+  const res = check(
+    await c.admin.rpc('sales_claim', { p_uid: c.uid, p_office: officeId, p_lead: leadId, p_max: MAX_HELD }),
+    'sales_claim 失败',
+  )
+  if (res === 'full' || res === 'taken') fail(409, res as string)
+  if (res !== 'ok') throw new Error(`sales_claim 回了没见过的：${String(res)}`)
+  return { ok: true }
+}
+
+async function result(c: Ctx) {
+  const leadId = leadIdOf(c.body)
+  const r = c.body.result
+  if (typeof r !== 'string' || !(RESULTS as string[]).includes(r)) fail(400, 'bad-result')
+  const { note, followOn, apptAt } = c.body
+  if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > MAX_NOTE)) {
+    fail(400, 'bad-note')
+  }
+  if (followOn !== undefined && followOn !== null && (typeof followOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(followOn))) {
+    fail(400, 'need-date')
+  }
+  if (
+    apptAt !== undefined &&
+    apptAt !== null &&
+    (typeof apptAt !== 'number' || !Number.isFinite(apptAt) || apptAt <= c.now)
+  ) {
+    fail(400, 'need-time')
+  }
+
+  const lead = await leadById(c.admin, leadId)
+  if (!lead) fail(404, 'no-lead')
+  const seat = await seatOf(c.admin, c.uid)
+  if (!seat || seat.office_id !== lead!.office_id) fail(403, 'not-seated')
+  await requireMember(c.admin, lead!.office_id, c.uid)
+  if (lead!.state !== 'held' || lead!.holder !== c.uid) fail(403, 'not-holder')
+
+  const out = applyResult(
+    rowToLead(lead!),
+    r as Result,
+    {
+      note: typeof note === 'string' ? note : undefined,
+      followOn: typeof followOn === 'string' ? followOn : undefined,
+      apptAt: typeof apptAt === 'number' ? apptAt : undefined,
+    },
+    c.now,
+  )
+  if ('error' in out) return fail(400, out.error)
+  if (!(await updateHeld(c, leadId, c.uid, patchToRow(out.patch)))) fail(409, 'taken')
+
+  const cleanNote = typeof note === 'string' && note.trim() ? note.trim() : null
+  await event(c, lead!.office_id, leadId, c.uid, 'result', { result: r as string, note: cleanNote })
+  if (out.patch.state === 'bin') await event(c, lead!.office_id, leadId, c.uid, 'bin')
+  return { ok: true }
+}
+
+async function release(c: Ctx) {
+  const leadId = leadIdOf(c.body)
+  const lead = await leadById(c.admin, leadId)
+  if (!lead) fail(404, 'no-lead')
+  const role = await requireMember(c.admin, lead!.office_id, c.uid)
+  if (role !== 'leader' && lead!.holder !== c.uid) fail(403, 'not-holder')
+  if (lead!.state !== 'held' || !lead!.holder) fail(409, 'not-held')
+  if (!(await updateHeld(c, leadId, lead!.holder!, patchToRow(releasePatch())))) fail(409, 'taken')
+  await event(c, lead!.office_id, leadId, c.uid, 'release')
+  return { ok: true }
+}
+
+/* ------------------------------------------------------------------ *
+ * 组长
+ * ------------------------------------------------------------------ */
+
+async function leaderView(c: Ctx) {
+  const office = await requireLeader(c)
+  if (officeIdOf(c.body) !== office.id) fail(403, 'not-leader')
+  await sweepOffice(c.admin, office.id, c.now)
+
+  const members = await membersOf(c.admin, office.id)
+  const names = nameMap(members)
+  const rows = (check(
+    await c.admin.from('sales_leads').select('*').eq('office_id', office.id).eq('purged', false),
+    '读线索失败',
+  ) ?? []) as LeadRow[]
+  rows.sort((a, b) => (ms(b.received_at) ?? 0) - (ms(a.received_at) ?? 0))
+
+  const leads = []
+  for (const r of rows) {
+    const l = rowToLead(r)
+    leads.push({
+      id: r.id,
+      project: r.project ?? '',
+      name: (await open(r.name_enc, c.key)) ?? '',
+      phone: (await open(r.phone_enc, c.key)) ?? '',
+      source: r.source ?? null,
+      state: l.state,
+      result: l.result,
+      holder: l.holder,
+      holderName: l.holder ? (names.get(l.holder) ?? '') : null,
+      assigned: l.assigned,
+      receivedAt: ms(r.received_at),
+      claimedAt: l.claimedAt,
+      resultAt: l.resultAt,
+      followOn: l.followOn,
+      apptAt: l.apptAt,
+      lastTouch: l.lastTouch,
+      notInterested: l.notInterested,
+    })
+  }
+
+  const viewRows = (check(
+    await c.admin
+      .from('sales_phone_views')
+      .select('lead_id, uid, at')
+      .eq('office_id', office.id)
+      .order('at', { ascending: false })
+      .range(0, 199),
+    '读看号码记录失败',
+  ) ?? []) as { lead_id: string; uid: string; at: string }[]
+
+  return {
+    leads,
+    seats: seatList(await seatsIn(c.admin, office.id), names),
+    members: members.map((m) => ({ uid: m.uid, name: m.display_name, removed: !!m.removed_at })),
+    views: viewRows.map((v) => ({ leadId: v.lead_id, name: names.get(v.uid) ?? '', at: ms(v.at) })),
+    code: null,
+  }
+}
+
+/** 组长办公室里的一条线索（别的办公室的当作没有） */
+async function leaderLead(c: Ctx, office: OfficeRow): Promise<LeadRow> {
+  const lead = await leadById(c.admin, leadIdOf(c.body))
+  if (!lead || lead.office_id !== office.id) fail(404, 'no-lead')
+  return lead!
+}
+
+async function assign(c: Ctx) {
+  const office = await requireLeader(c)
+  const target = c.body.uid
+  if (!isUuid(target)) fail(400, 'bad-uid')
+  const lead = await leaderLead(c, office)
+  if (target !== c.uid && (await roleIn(c.admin, office.id, target as string)) !== 'agent') fail(400, 'bad-uid')
+  if (lead.state === 'bin') fail(409, 'in-bin')
+
+  check(
+    await c.admin
+      .from('sales_leads')
+      .update({
+        state: 'held',
+        holder: target,
+        assigned: true,
+        claimed_at: iso(c.now),
+        result: null,
+        result_at: null,
+        follow_on: null,
+        appt_at: null,
+        last_touch: iso(c.now),
+      })
+      .eq('id', lead.id),
+    '分配失败',
+  )
+  await event(c, office.id, lead.id, target as string, 'assign')
+  return { ok: true }
+}
+
+async function restore(c: Ctx) {
+  const office = await requireLeader(c)
+  const lead = await leaderLead(c, office)
+  const rows = check(
+    await c.admin
+      .from('sales_leads')
+      .update(patchToRow({ ...releasePatch(), notInterested: 0, lastTouch: c.now }))
+      .eq('id', lead.id)
+      .eq('state', 'bin')
+      .select('id'),
+    '恢复失败',
+  ) as unknown[] | null
+  if (!rows || rows.length === 0) fail(409, 'not-bin')
+  await event(c, office.id, lead.id, c.uid, 'restore')
+  return { ok: true }
+}
+
+async function add(c: Ctx) {
+  const office = await requireLeader(c)
+  const { name, phone, project } = c.body
+  if (name !== undefined && (typeof name !== 'string' || name.length > MAX_TEXT)) fail(400, 'bad-name')
+  if (project !== undefined && (typeof project !== 'string' || project.length > MAX_TEXT)) fail(400, 'bad-project')
+  const norm = typeof phone === 'string' && phone.length <= 40 ? normalizePhone(phone) : ''
+  if (!norm) fail(400, 'bad-phone')
+
+  const hash = await phoneHash(office.id, norm, c.key)
+  const had = check(
+    await c.admin.from('sales_leads').select('id').eq('office_id', office.id).eq('phone_hash', hash).maybeSingle(),
+    '查重失败',
+  )
+  if (had) fail(409, 'exists')
+
+  const id = crypto.randomUUID()
+  const cleanName = typeof name === 'string' ? name.trim() : ''
+  const { error } = await c.admin.from('sales_leads').insert({
+    id,
+    office_id: office.id,
+    source: 'manual',
+    source_key: null,
+    phone_hash: hash,
+    name_enc: cleanName ? await seal(cleanName, c.key) : null,
+    phone_enc: await seal(norm, c.key),
+    project: typeof project === 'string' ? project.trim() : '',
+    received_at: iso(c.now),
+    state: 'pool',
+    holder: null,
+    assigned: false,
+    result: null,
+    claimed_at: null,
+    result_at: null,
+    follow_on: null,
+    appt_at: null,
+    not_interested: 0,
+    last_touch: iso(c.now),
+    alerted_at: null,
+    purged: false,
+  })
+  if (error && (error as { code?: string }).code === '23505') fail(409, 'exists')
+  if (error) throw new Error(`加线索失败：${error.message}`)
+  await event(c, office.id, id, c.uid, 'add')
+  return { ok: true, id }
+}
+
+async function rotateCode(c: Ctx) {
+  const office = await requireLeader(c)
+  const code = newCode()
+  const { error } = await c.admin
+    .from('office_join_codes')
+    .upsert({ office_id: office.id, code_hash: await hashKey(code), created_at: iso(c.now) }, { onConflict: 'office_id' })
+  if (error) throw new Error(`存加入码失败：${error.message}`)
+  console.log('换加入码:', office.id)
+  return { code }
+}
+
+async function remove(c: Ctx) {
+  const office = await requireLeader(c)
+  const target = c.body.uid
+  if (!isUuid(target)) fail(400, 'bad-uid')
+  if (target === c.uid) fail(400, 'bad-uid')
+  const m = check(
+    await c.admin.from('office_members').select('uid').eq('office_id', office.id).eq('uid', target).maybeSingle(),
+    '读成员失败',
+  )
+  if (!m) fail(404, 'not-member')
+
+  check(
+    await c.admin.from('office_members').update({ removed_at: iso(c.now) }).eq('office_id', office.id).eq('uid', target),
+    '移出成员失败',
+  )
+  const seat = await seatOf(c.admin, target as string)
+  if (seat && seat.office_id === office.id) {
+    check(await c.admin.rpc('sales_stand', { p_uid: target, p_reason: 'removed' }), 'sales_stand 失败')
+  }
+  const held = (check(
+    await c.admin
+      .from('sales_leads')
+      .select('id')
+      .eq('office_id', office.id)
+      .eq('holder', target)
+      .eq('state', 'held'),
+    '读线索失败',
+  ) ?? []) as { id: string }[]
+  for (const l of held) {
+    if (await updateHeld(c, l.id, target as string, patchToRow(releasePatch()))) {
+      await event(c, office.id, l.id, target as string, 'removed_member')
+    }
+  }
+  console.log('移出成员:', office.id, target, held.length, '条线索放回池')
+  return { ok: true }
+}
+
+/* ------------------------------------------------------------------ */
+
+const ACTIONS: Record<string, (c: Ctx) => Promise<unknown>> = {
+  offices,
+  join,
+  room,
+  sit,
+  stand,
+  claim,
+  result,
+  release,
+  leader: leaderView,
+  assign,
+  restore,
+  add,
+  code: rotateCode,
+  remove,
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
+  if (req.method !== 'POST') return json({ error: 'method' }, 405)
+
+  try {
+    const key = Deno.env.get('SALES_KEY') ?? ''
+    if (key.length < 32) throw new Error('SALES_KEY 没设，或短于 32 个字符')
+
+    const admin = await getAdmin()
+    const uid = await callerUid(admin, req)
+    if (!uid) return json({ error: 'auth' }, 401)
+
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'bad-body' }, 400)
+    const action = body.action
+    if (typeof action !== 'string' || !Object.hasOwn(ACTIONS, action)) return json({ error: 'bad-action' }, 400)
+
+    return json(await ACTIONS[action]({ admin, uid, key, now: Date.now(), body }), 200)
+  } catch (e) {
+    if (e instanceof Fail) return json({ error: e.code }, e.status)
+    console.error('sales 炸了:', describe(e))
+    return json({ error: 'server' }, 500)
+  }
+})
