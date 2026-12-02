@@ -1,6 +1,7 @@
 import { useT } from '@/lib/i18n'
 import { lazy, Suspense, useMemo, useState } from 'react'
-import { useApp } from '@/store/useApp'
+import { playerMap, useApp } from '@/store/useApp'
+import { MEDAL, daysLeft, seasonName, seasonOf, seasonStandings } from '@/lib/seasons'
 import { useNav } from '@/store/useNav'
 import { Body, Card, Screen, SectionTitle, cx } from '@/components/ui'
 import { hasLocation, venueByKey, venueSummaries } from '@/lib/venues'
@@ -50,6 +51,17 @@ export function Discover() {
   const push = useNav((s) => s.push)
 
   const venues = useMemo(() => venueSummaries(sessions, matches), [sessions, matches])
+  const players = useApp((s) => s.players)
+  const names = useMemo(() => playerMap(players), [players])
+  const season = seasonOf(new Date())
+  const seasonTop = useMemo(
+    () =>
+      seasonStandings(sessions, matches, players.map((p) => p.id), season)
+        .slice(0, 3)
+        .map((x) => x.playerId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessions, matches, players, season.year, season.q],
+  )
 
   /*
    * 地图上只放标过位置的球馆。
@@ -80,6 +92,32 @@ export function Discover() {
       </header>
 
       <Body>
+        {/* 赛季：排名页的第一样东西。原来藏在球馆榜的筛选里，没人找得到 */}
+        <Card onClick={() => push({ name: 'season' })}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate text-title">
+                {t(`🏆 ${seasonName(season)} 赛季榜`, `🏆 Season ${seasonName(season)}`)}
+              </p>
+              <p className="text-ink-500 mt-0.5 truncate text-label">
+                {seasonTop.length
+                  ? seasonTop.map((id, i) => `${MEDAL[i]} ${names.get(id)?.name ?? '?'}`).join('  ')
+                  : t('还没人上榜', 'Nobody on the board yet')}
+              </p>
+              <p className="text-ink-500 mt-0.5 text-caption">
+                {t(
+                  `还剩 ${daysLeft(season)} 天 · 结束时前三名拿永久称号`,
+                  `${daysLeft(season)} days left · top three earn a permanent title`,
+                )}
+              </p>
+            </div>
+            <svg viewBox="0 0 24 24" className="text-ink-300 size-5 shrink-0" fill="none"
+              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+          </div>
+        </Card>
+
         <Card onClick={() => push({ name: 'ranking' })}>
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
