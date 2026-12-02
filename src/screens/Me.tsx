@@ -68,6 +68,7 @@ import {
 import { pullAll, pushAll, useSyncStatus } from '@/lib/sync'
 import { InstallSheet } from '@/components/InstallCard'
 import { ClaimList } from '@/components/ClaimList'
+import { WeeklyChallenges } from '@/components/WeeklyChallenges'
 import { claimable } from '@/lib/claimPlayer'
 import { ClubSheet } from '@/components/Club'
 import { FeedbackSheet } from '@/components/FeedbackSheet'
@@ -974,6 +975,8 @@ export function Me() {
                 {ARROW}
               </button>
             </div>
+
+            <WeeklyChallenges playerId={me.id} />
 
             {/*
               别人以前帮我加过名字（我还没账号那时候），现在把那些战绩并过来。

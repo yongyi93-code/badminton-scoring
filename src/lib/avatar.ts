@@ -1,5 +1,6 @@
 import { pick } from './i18n'
 import { chronological, decidedMatches, matchWinnerBySets } from './ranking'
+import { challengeCoins } from './challenges'
 import {
   DRESS_ITEMS,
   DRESS_SLOTS,
@@ -925,8 +926,20 @@ export function mmrTimeline(matches: Match[], playerId: string): MmrPoint[] {
   return out
 }
 
-export const progressOf = (playerId: string, matches: Match[]): Progress =>
-  progressByPlayer(matches).get(playerId) ?? emptyProgress()
+/** 挑战也认的那些比赛：打得太快的不算（作废、友谊赛 decidedMatches 已经挡了） */
+export const coinCountable = (m: Match) => !tooQuick(m)
+
+/**
+ * 一个人的进度。金币 = 比赛赚的 + 每周挑战送的（lib/challenges.ts）。
+ *
+ * 挑战的金币加在这里，而不是 replayMatches 里：挑战按周结算，
+ * 不属于任何一场比赛，塞进逐场重放会让「这一场赚了多少」对不上。
+ */
+export const progressOf = (playerId: string, matches: Match[]): Progress => {
+  const p = progressByPlayer(matches).get(playerId) ?? emptyProgress()
+  const bonus = challengeCoins(playerId, matches, coinCountable)
+  return bonus ? { ...p, coins: p.coins + bonus } : p
+}
 
 /** 只关心赢了几场的地方用这个 */
 export const winCount = (playerId: string, matches: Match[]): number =>
