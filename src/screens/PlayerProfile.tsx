@@ -30,6 +30,8 @@ import { AvatarView } from '@/components/Avatar'
 import { stageOf } from '@/lib/avatarArt'
 import { RankChip } from '@/components/RankMedal'
 import { MmrTrend } from '@/components/MmrTrend'
+import { AchievementWall } from '@/components/Achievements'
+import { achievementsOf } from '@/lib/achievements'
 import { balanceOf, mmrTimeline, progressOf, WIN_COINS } from '@/lib/avatar'
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
@@ -77,6 +79,11 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
   const partner = useMemo(() => bestPartner(playerId, matches), [matches, playerId])
   const foe = useMemo(() => nemesis(playerId, matches), [matches, playerId])
   const best = useMemo(() => longestWinStreak(playerId, matches), [matches, playerId])
+  const badges = useMemo(
+    () => achievementsOf(playerId, matches, sessions),
+    [matches, sessions, playerId],
+  )
+  const earned = badges.filter((b) => b.at).length
 
   const venueOf = (sessionId: string) => {
     const s = sessions.find((x) => x.id === sessionId)
@@ -262,6 +269,11 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
               />
               <Stat label={t('最长连胜', 'Best streak')} value={t(`${best} 场`, `${best} wins`)} />
             </div>
+
+            <SectionTitle>
+              {t(`成就 ${earned} / ${badges.length}`, `Badges ${earned} / ${badges.length}`)}
+            </SectionTitle>
+            <AchievementWall list={badges} />
 
             <SectionTitle>{t('搭档与对手', 'Partners and rivals')}</SectionTitle>
             <div className="space-y-2">
