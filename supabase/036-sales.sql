@@ -194,7 +194,11 @@ begin
   end if;
 
   update public.sales_leads
-  set state = 'held', holder = p_uid, claimed_at = now(), last_touch = now()
+  -- 清掉上一个持有人留下的东西：assigned 不清的话这条永远不算进 p_max；
+  -- 旧的结果 / 跟进日 / 约见也不该跟着新持有人。alerted_at 不动：它是
+  -- 「在池里太久」的提醒，这条线索已经离开池了
+  set state = 'held', holder = p_uid, claimed_at = now(), last_touch = now(),
+      assigned = false, result = null, result_at = null, follow_on = null, appt_at = null
   where id = p_lead and office_id = p_office and state = 'pool';
 
   get diagnostics k = row_count;
@@ -244,7 +248,9 @@ begin
 
     insert into public.sales_attendance (office_id, uid, sat_at)
     values (p_office, p_uid, now());
-  exception when unique_violation then return 'taken';
+  -- 两个人互换座位会互相等对方没提交的删除 → 死锁（40P01）；
+  -- 当作 'taken'，回滚后各自保留旧座位
+  exception when unique_violation or deadlock_detected then return 'taken';
   end;
 
   return 'ok';

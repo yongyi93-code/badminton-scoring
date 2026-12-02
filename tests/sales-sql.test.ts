@@ -84,6 +84,10 @@ describe('036-sales.sql', () => {
     expect(b).toMatch(/update public\.sales_leads[\s\S]*where id = p_lead and office_id = p_office and state = 'pool'/)
     expect(b).toMatch(/'taken'/)
     expect(b).toMatch(/'full'/)
+    const upd = b.match(/update public\.sales_leads set ([\s\S]*?) where id = p_lead/)
+    expect(upd).not.toBeNull()
+    for (const f of ['assigned = false', 'result = null', 'result_at = null', 'follow_on = null', 'appt_at = null'])
+      expect(upd![1], f).toContain(f)
     expect(b).toMatch(/'claim'/)
   })
 
@@ -94,7 +98,7 @@ describe('036-sales.sql', () => {
     expect(del).toBeGreaterThanOrEqual(0)
     expect(ins).toBeGreaterThan(del)
     expect(b).toMatch(/'moved'/)
-    expect(b).toMatch(/exception when unique_violation then return 'taken'/)
+    expect(b).toMatch(/exception when unique_violation or deadlock_detected then return 'taken'/)
     expect(b).toMatch(/insert into public\.sales_attendance/)
   })
 
