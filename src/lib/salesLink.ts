@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { useNav } from '@/store/useNav'
 import { useAuth } from '@/store/useAuth'
-import { isSalesLeaderHash, salesCall, type OfficeItem } from '@/lib/sales'
+import { isSalesLeaderHash, leaderLinkRoute, salesCall, type OfficeItem } from '@/lib/sales'
 
 /* ------------------------------------------------------------------ *
  * #/sales-leader：办公室页面里的「去组长页」链接
@@ -34,29 +34,24 @@ function takePending(): boolean {
 export function useSalesLeaderLink(): void {
   const { session } = useAuth()
   const push = useNav((s) => s.push)
-  const [pending, setPending] = useState(takePending)
+  /*
+   * 用 ref，不用 state：把「用掉了」写进 state 会让这个 effect 自己重跑，
+   * 清理函数在请求回来之前就把它判成作废，链接永远不跳（上一版的 bug）。
+   */
+  const pending = useRef<boolean | null>(null)
+  if (pending.current === null) pending.current = takePending()
   const signedIn = !!session
 
   useEffect(() => {
-    if (!pending || !signedIn) return
-    let alive = true
+    if (!pending.current || !signedIn) return
+    pending.current = false
     try {
       sessionStorage.removeItem(FLAG)
     } catch {
       /* 抹不掉也只是多跳一次 */
     }
-    setPending(false)
     void salesCall<{ offices: OfficeItem[] }>('offices', {})
-      .then((r) => {
-        if (!alive) return
-        const own = r.offices.find((o) => o.role === 'leader')
-        push(own ? { name: 'salesLeader', officeId: own.id } : { name: 'offices' })
-      })
-      .catch(() => {
-        if (alive) push({ name: 'offices' })
-      })
-    return () => {
-      alive = false
-    }
-  }, [pending, signedIn, push])
+      .then((r) => push(leaderLinkRoute(r.offices)))
+      .catch(() => push({ name: 'offices' }))
+  }, [signedIn, push])
 }

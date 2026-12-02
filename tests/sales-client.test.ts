@@ -66,3 +66,23 @@ describe('deep link', () => {
     expect(isSalesLeaderHash('')).toBe(false)
   })
 })
+
+import { assignOptions, errorCodeOf, leaderLinkRoute } from '@/lib/sales'
+describe('fix round 1', () => {
+  it('leaderLinkRoute', () => {
+    expect(leaderLinkRoute([{ id: 'a', name: '', role: 'agent' }, { id: 'b', name: '', role: 'leader' }])).toEqual({ name: 'salesLeader', officeId: 'b' })
+    expect(leaderLinkRoute([{ id: 'a', name: '', role: 'agent' }])).toEqual({ name: 'offices' })
+    expect(leaderLinkRoute(null)).toEqual({ name: 'offices' })
+  })
+  it('assignOptions puts the leader first', () => {
+    const m = [{ uid: 'u1', name: 'A', removed: false }, { uid: 'u2', name: 'B', removed: true }]
+    expect(assignOptions(m, 'L', '我自己')).toEqual([{ uid: 'L', name: '我自己' }, { uid: 'u1', name: 'A' }])
+    expect(assignOptions(m, null, 'x')).toEqual([{ uid: 'u1', name: 'A' }])
+  })
+  it('errorCodeOf reads FunctionsHttpError.context (a Response)', async () => {
+    const http = { name: 'FunctionsHttpError', context: new Response(JSON.stringify({ error: 'taken' }), { status: 409 }) }
+    expect(await errorCodeOf(http)).toBe('taken')
+    expect(await errorCodeOf({ context: new Response('<html>', { status: 502 }) })).toBe('server')
+    expect(await errorCodeOf(new Error('Failed to fetch'))).toBe('network')
+  })
+})

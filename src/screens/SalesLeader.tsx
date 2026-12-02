@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useT } from '@/lib/i18n'
 import { useNav } from '@/store/useNav'
+import { useAuth } from '@/store/useAuth'
 import { Body, Button, Card, EmptyState, Field, Pill, Screen, Segmented, SectionTitle, Toast, TopBar, inputClass } from '@/components/ui'
 import {
   ageText,
+  assignOptions,
   resultLabel,
   SalesError,
   salesCall,
@@ -28,6 +30,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
   const t = useT()
   const back = useNav((s) => s.back)
   const replace = useNav((s) => s.replace)
+  const { session } = useAuth()
   const [data, setData] = useState<LeaderData | null>(null)
   const [filter, setFilter] = useState<Filter>('pool')
   const [msg, setMsg] = useState<string | null>(null)
@@ -90,6 +93,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
 
   const leads = (data?.leads ?? []).filter((l) => l.state === filter)
   const agents = (data?.members ?? []).filter((m) => !m.removed)
+  const options = assignOptions(data?.members ?? [], session?.user.id ?? null, t('我自己', 'Myself'))
   const leadName = (id: string) => {
     const l = data?.leads.find((x) => x.id === id)
     return l ? l.name || l.project || l.phone : ''
@@ -137,7 +141,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
                   <LeadRow
                     key={l.id}
                     lead={l}
-                    agents={agents}
+                    agents={options}
                     busy={busy}
                     onAssign={(uid) => act('assign', { leadId: l.id, uid })}
                     onRestore={() => act('restore', { leadId: l.id })}
@@ -234,7 +238,7 @@ function LeadRow({
   onRelease,
 }: {
   lead: LeaderLead
-  agents: LeaderData['members']
+  agents: { uid: string; name: string }[]
   busy: boolean
   onAssign: (uid: string) => void
   onRestore: () => void

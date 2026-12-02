@@ -200,9 +200,9 @@ function screenFor(route: ReturnType<typeof useRoute>) {
     case 'offices':
       return <Offices />
     case 'salesRoom':
-      return <SalesRoom officeId={route.officeId} />
+      return <SalesRoom key={route.officeId} officeId={route.officeId} />
     case 'salesLeader':
-      return <SalesLeader officeId={route.officeId} />
+      return <SalesLeader key={route.officeId} officeId={route.officeId} />
     case 'legal':
       return <Legal tab={route.tab} />
   }

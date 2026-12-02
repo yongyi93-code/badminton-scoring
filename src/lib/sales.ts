@@ -70,23 +70,29 @@ export class SalesError extends Error {
   }
 }
 
+/**
+ * invoke 的错 → 短代码。非 2xx 时 supabase-js 给 FunctionsHttpError，
+ * context 是那个 Response，body 是 { error: <短代码> }；别的（断网等）→ 'network'。
+ */
+export async function errorCodeOf(error: unknown): Promise<string> {
+  const ctx = (error as { context?: unknown } | null)?.context
+  if (typeof Response !== 'undefined' && ctx instanceof Response) {
+    try {
+      const said = ((await ctx.json()) as { error?: unknown } | null)?.error
+      if (typeof said === 'string' && said) return said
+    } catch {
+      /* body 不是 JSON */
+    }
+    return 'server'
+  }
+  return 'network'
+}
+
 /** 叫 sales 函数。出错一律抛 SalesError(短代码)；网络 / 没接云端是 'network' / 'offline' */
 export async function salesCall<T>(action: string, body: object = {}): Promise<T> {
   if (!supabase) throw new SalesError('offline')
   const { data, error } = await supabase.functions.invoke('sales', { body: { ...body, action } })
-  if (error) {
-    const ctx = (error as { context?: unknown }).context
-    if (typeof Response !== 'undefined' && ctx instanceof Response) {
-      try {
-        const said = ((await ctx.json()) as { error?: unknown })?.error
-        if (typeof said === 'string' && said) throw new SalesError(said)
-      } catch (e) {
-        if (e instanceof SalesError) throw e
-      }
-      throw new SalesError('server')
-    }
-    throw new SalesError('network')
-  }
+  if (error) throw new SalesError(await errorCodeOf(error))
   return data as T
 }
 
@@ -202,12 +208,7 @@ export async function registerOffice(): Promise<RegisterResult> {
   try {
     const { data, error } = await supabase.functions.invoke('office-register', { body: {} })
     if (error) {
-      const ctx = (error as { context?: unknown }).context
-      if (typeof Response !== 'undefined' && ctx instanceof Response) {
-        const said = ((await ctx.json().catch(() => null)) as { error?: unknown } | null)?.error
-        if (said === 'has-office') return { ok: false, reason: 'has-office' }
-      }
-      return { ok: false, reason: 'error' }
+      return { ok: false, reason: (await errorCodeOf(error)) === 'has-office' ? 'has-office' : 'error' }
     }
     const key = (data as { key?: unknown } | null)?.key
     return typeof key === 'string' && key ? { ok: true, key } : { ok: false, reason: 'error' }
@@ -219,4 +220,24 @@ export async function registerOffice(): Promise<RegisterResult> {
 /** 地址是不是组长页的深链（办公室页面链到 <appUrl>/#/sales-leader） */
 export function isSalesLeaderHash(hash: string): boolean {
   return /^#\/?sales-leader\/?$/.test(hash)
+}
+
+/** #/sales-leader 落到哪：我当组长的那间的组长屏；没有就办公室列表 */
+export function leaderLinkRoute(
+  offices: OfficeItem[] | null,
+): { name: 'salesLeader'; officeId: string } | { name: 'offices' } {
+  const own = offices?.find((o) => o.role === 'leader')
+  return own ? { name: 'salesLeader', officeId: own.id } : { name: 'offices' }
+}
+
+/** 分配选项：组长自己排第一，再是没被移出的成员 */
+export function assignOptions(
+  members: { uid: string; name: string; removed: boolean }[],
+  selfUid: string | null,
+  selfLabel: string,
+): { uid: string; name: string }[] {
+  const out: { uid: string; name: string }[] = []
+  if (selfUid) out.push({ uid: selfUid, name: selfLabel })
+  for (const m of members) if (!m.removed && m.uid !== selfUid) out.push({ uid: m.uid, name: m.name })
+  return out
 }
