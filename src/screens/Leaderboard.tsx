@@ -2,6 +2,7 @@ import { pick, useT } from '@/lib/i18n'
 import { useMemo, useState } from 'react'
 import { playerMap, sessionMatches, useApp } from '@/store/useApp'
 import { useNav } from '@/store/useNav'
+import { SEASON_MIN_GAMES, daysLeft, seasonName, seasonOf } from '@/lib/seasons'
 import {
   Body,
   Card,
@@ -163,6 +164,27 @@ export function Leaderboard({ sessionId, venue }: Scope) {
               active={sortBy !== 'winRate'}
               onClick={() => setPicker('sort')}
             />
+          </div>
+        )}
+
+        {/*
+          赛季：「本赛季」那一档就是这一季的榜。说清楚还剩几天、
+          结束时有什么 —— 没有这一句，本赛季和本季度看起来只是换了个名字。
+        */}
+        {!session && period === 'quarter' && (
+          <div className="border-warning-600/30 bg-warning-50 rounded-card border px-4 py-3">
+            <p className="text-ink-900 text-label font-semibold">
+              {t(
+                `🏆 ${seasonName(seasonOf(new Date()))} 赛季 · 还剩 ${daysLeft(seasonOf(new Date()))} 天`,
+                `🏆 Season ${seasonName(seasonOf(new Date()))} · ${daysLeft(seasonOf(new Date()))} days left`,
+              )}
+            </p>
+            <p className="text-ink-700 mt-0.5 text-caption">
+              {t(
+                `赛季结束时，全群（所有球馆合计）前三名拿永久称号，挂在个人页上。打满 ${SEASON_MIN_GAMES} 场才排名次。每季重新起跑，MMR 和段位不受影响。`,
+                `When the season ends, the club’s top three (all venues) earn a permanent title on their profile. ${SEASON_MIN_GAMES} matches to qualify. Everyone restarts each season; MMR and tiers are untouched.`,
+              )}
+            </p>
           </div>
         )}
 

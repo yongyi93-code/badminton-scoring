@@ -444,6 +444,26 @@ export type Dispute = {
 }
 
 /** 由比赛记录推导出的球员统计，不落库 */
+/**
+ * 赛前竞猜：场边的人押金币猜一场比赛谁赢。只押金币，不涉及真钱。
+ *
+ * 每一注单独一行同步（kind = 'prediction'），不塞进比赛那一行 ——
+ * 比赛那一行记分的人每一分都在写，押注的手机再写同一行，
+ * 后写的会把对方的改动整行盖掉。分开存就互不相干。
+ * 规则和结算见 lib/predictions.ts。
+ */
+export type Prediction = {
+  /** `${matchId}:${playerId}` —— 一个人一场只押一注，改押就是覆盖 */
+  id: string
+  matchId: string
+  /** 押注的人（球员 id） */
+  by: string
+  pick: TeamSide
+  stake: number
+  /** 押的时间。晚于这一场第一分的不算（防看着比分押） */
+  at: number
+}
+
 export type PlayerStats = {
   playerId: string
   games: number

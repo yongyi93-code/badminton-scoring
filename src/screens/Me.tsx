@@ -68,6 +68,7 @@ import {
 import { pullAll, pushAll, useSyncStatus } from '@/lib/sync'
 import { InstallSheet } from '@/components/InstallCard'
 import { ClaimList } from '@/components/ClaimList'
+import { WeeklyChallenges } from '@/components/WeeklyChallenges'
 import { claimable } from '@/lib/claimPlayer'
 import { ClubSheet } from '@/components/Club'
 import { FeedbackSheet } from '@/components/FeedbackSheet'
@@ -781,9 +782,10 @@ export function Me() {
     setPicking(true)
   }, [autoAsked, me, uid, sync.state])
 
+  const predictions = useApp((s) => s.predictions)
   const progress = useMemo(
-    () => (me ? progressOf(me.id, matches) : null),
-    [me, matches],
+    () => (me ? progressOf(me.id, matches, predictions) : null),
+    [me, matches, predictions],
   )
   const stats = useMemo(
     () => (me ? computeStats(matches, [me.id])[0] : null),
@@ -975,6 +977,8 @@ export function Me() {
               </button>
             </div>
 
+            <WeeklyChallenges playerId={me.id} />
+
             {/*
               别人以前帮我加过名字（我还没账号那时候），现在把那些战绩并过来。
               名单上一个可认领的都没有时不出现 —— 没有用处的入口只是噪音。
@@ -1132,6 +1136,13 @@ export function Me() {
                   `${stats.games} played · ${stats.wins}W ${stats.losses}L`,
                 )}
                 onClick={() => push({ name: 'profile', playerId: me.id })}
+              />
+              <MenuRow
+                icon={<IconChart />}
+                tile="violet"
+                title={t('月度回顾', 'Monthly recap')}
+                hint={t('这个月打得怎么样，一张卡发到群里', 'Your month in one card, ready to share')}
+                onClick={() => push({ name: 'recap', playerId: me.id })}
               />
             </div>
 

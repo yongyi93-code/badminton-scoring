@@ -1,5 +1,7 @@
 import { pick, useT } from '@/lib/i18n'
 import { useMemo, useState } from 'react'
+import { matchupNotes } from '@/lib/rivalry'
+import { PredictionPanel } from '@/components/PredictionPanel'
 import { rosterForSession, useApp } from '@/store/useApp'
 import { useNav } from '@/store/useNav'
 import {
@@ -288,6 +290,17 @@ export function ScoreBoard({ matchId }: { matchId: string }) {
     [players, session],
   )
   const nameOf = (id: string) => names.get(id)?.name ?? '?'
+  const allMatches = useApp((s) => s.matches)
+  /*
+   * 宿敌提醒：只在还没打第一分的时候说。打起来之后这句话就是噪音了，
+   * 而且会挤掉比分 —— 记分屏上最要紧的永远是比分。
+   */
+  const notStarted =
+    !!match && match.status !== 'done' && match.games.every((g) => g.a === 0 && g.b === 0)
+  const notes = useMemo(
+    () => (match && notStarted ? matchupNotes(match, allMatches) : []),
+    [match, notStarted, allMatches],
+  )
   useWakeLock(Boolean(match) && match?.status === 'playing')
 
   if (!match || !session) {
@@ -589,6 +602,30 @@ export function ScoreBoard({ matchId }: { matchId: string }) {
             )}
           </p>
         )}
+
+        {notes.length > 0 && (
+          <div className="mx-5 mt-3 space-y-1 rounded-card border border-warning-600/30 bg-warning-50 px-4 py-2.5">
+            {notes.map((n) =>
+              n.kind === 'revenge' ? (
+                <p key="revenge" className="text-ink-900 text-label">
+                  {t(
+                    `⚔️ 复仇战：${nameOf(n.underdog)} 对 ${nameOf(n.nemesis)}，交手 ${n.games} 次输了 ${n.losses} 次`,
+                    `⚔️ Revenge match: ${nameOf(n.underdog)} vs ${nameOf(n.nemesis)} — lost ${n.losses} of ${n.games}`,
+                  )}
+                </p>
+              ) : (
+                <p key="rematch" className="text-ink-900 text-label">
+                  {t(
+                    `🔁 这两队上次交手：${(n.winner === 'A' ? match.teamA : match.teamB).map(nameOf).join(' / ')} 赢，${n.score}`,
+                    `🔁 Last time these two teams met: ${(n.winner === 'A' ? match.teamA : match.teamB).map(nameOf).join(' / ')} won, ${n.score}`,
+                  )}
+                </p>
+              ),
+            )}
+          </div>
+        )}
+
+        <PredictionPanel match={match} nameOf={nameOf} />
 
         {deuce && !gameOver && (
           <p className="text-warning-600 bg-warning-50 mx-5 mt-3 rounded-btn px-3 py-2 text-center text-label font-medium">

@@ -1,6 +1,8 @@
 import { useT } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { rosterForSession, useApp } from '@/store/useApp'
+import { unlockedBy } from '@/lib/achievements'
+import { PredictionResult } from '@/components/PredictionPanel'
 import { useNav } from '@/store/useNav'
 import {
   Body,
@@ -268,6 +270,17 @@ export function MatchResult({ matchId }: { matchId: string }) {
     () => (match ? outcomeOf(allMatches, match.id) : null),
     [allMatches, match],
   )
+  const sessions = useApp((s) => s.sessions)
+  /* 这一场让谁拿到了新徽章。打完那一刻最想看到的就是这个 */
+  const unlocks = useMemo(
+    () =>
+      match
+        ? [...match.teamA, ...match.teamB]
+            .map((id) => ({ id, badges: unlockedBy(match.id, id, allMatches, sessions) }))
+            .filter((u) => u.badges.length > 0)
+        : [],
+    [match, allMatches, sessions],
+  )
 
   if (!match) {
     return (
@@ -466,6 +479,27 @@ export function MatchResult({ matchId }: { matchId: string }) {
               </div>
             )}
         </Card>
+
+        <PredictionResult match={match} nameOf={nameOf} />
+
+        {unlocks.length > 0 && (
+          <Card>
+            <p className="text-ink-500 text-label">{t('🏅 解锁新成就', '🏅 New badges')}</p>
+            <div className="mt-2 space-y-1.5">
+              {unlocks.flatMap((u) =>
+                u.badges.map((b) => (
+                  <p key={`${u.id}-${b.id}`} className="text-ink-900 text-[15px]">
+                    <span className="mr-1.5">{b.emoji}</span>
+                    {t(
+                      `${names.get(u.id)?.name ?? '有人'} 拿到「${b.title[0]}」`,
+                      `${names.get(u.id)?.name ?? 'Someone'} earned “${b.title[1]}”`,
+                    )}
+                  </p>
+                )),
+              )}
+            </div>
+          </Card>
+        )}
 
         {/*
           四种情况各说各的：

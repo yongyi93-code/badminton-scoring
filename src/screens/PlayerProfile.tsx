@@ -30,6 +30,9 @@ import { AvatarView } from '@/components/Avatar'
 import { stageOf } from '@/lib/avatarArt'
 import { RankChip } from '@/components/RankMedal'
 import { MmrTrend } from '@/components/MmrTrend'
+import { AchievementWall } from '@/components/Achievements'
+import { achievementsOf } from '@/lib/achievements'
+import { MEDAL, seasonName, seasonTitles } from '@/lib/seasons'
 import { balanceOf, mmrTimeline, progressOf, WIN_COINS } from '@/lib/avatar'
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
@@ -59,9 +62,10 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
   const push = useNav((s) => s.push)
 
   const avatar = avatarOf(avatars, playerId)
+  const predictions = useApp((s) => s.predictions)
   const avatarProgress = useMemo(
-    () => progressOf(playerId, matches),
-    [playerId, matches],
+    () => progressOf(playerId, matches, predictions),
+    [playerId, matches, predictions],
   )
   const level = avatarProgress.level
 
@@ -77,6 +81,15 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
   const partner = useMemo(() => bestPartner(playerId, matches), [matches, playerId])
   const foe = useMemo(() => nemesis(playerId, matches), [matches, playerId])
   const best = useMemo(() => longestWinStreak(playerId, matches), [matches, playerId])
+  const badges = useMemo(
+    () => achievementsOf(playerId, matches, sessions),
+    [matches, sessions, playerId],
+  )
+  const earned = badges.filter((b) => b.at).length
+  const titles = useMemo(
+    () => seasonTitles(playerId, sessions, matches, players.map((p) => p.id)),
+    [playerId, sessions, matches, players],
+  )
 
   const venueOf = (sessionId: string) => {
     const s = sessions.find((x) => x.id === sessionId)
@@ -262,6 +275,31 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
               />
               <Stat label={t('最长连胜', 'Best streak')} value={t(`${best} 场`, `${best} wins`)} />
             </div>
+
+            {titles.length > 0 && (
+              <>
+                <SectionTitle>{t('赛季荣誉', 'Season honours')}</SectionTitle>
+                <div className="flex flex-wrap gap-2">
+                  {titles.map((x) => (
+                    <span
+                      key={seasonName(x.season)}
+                      className="border-warning-600/30 bg-warning-50 text-ink-900 rounded-full border px-3 py-1 text-label font-semibold"
+                    >
+                      {MEDAL[x.place - 1]}{' '}
+                      {t(
+                        `${seasonName(x.season)} ${['冠军', '亚军', '季军'][x.place - 1]}`,
+                        `${seasonName(x.season)} ${['Champion', 'Runner-up', 'Third'][x.place - 1]}`,
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </>
+            )}
+
+            <SectionTitle>
+              {t(`成就 ${earned} / ${badges.length}`, `Badges ${earned} / ${badges.length}`)}
+            </SectionTitle>
+            <AchievementWall list={badges} />
 
             <SectionTitle>{t('搭档与对手', 'Partners and rivals')}</SectionTitle>
             <div className="space-y-2">

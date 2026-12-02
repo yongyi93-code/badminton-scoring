@@ -102,9 +102,10 @@ export function Person({ uid, hint }: { uid: string; hint?: string }) {
     () => (player ? (avatars.find((a) => a.playerId === player.id) ?? undefined) : undefined),
     [avatars, player],
   )
+  const predictions = useApp((s) => s.predictions)
   const progress = useMemo(
-    () => (player ? progressOf(player.id, matches) : null),
-    [player, matches],
+    () => (player ? progressOf(player.id, matches, predictions) : null),
+    [player, matches, predictions],
   )
   const stats = useMemo(
     () => (player ? computeStats(matches, [player.id])[0] : null),
