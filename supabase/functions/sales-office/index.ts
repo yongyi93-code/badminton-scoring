@@ -52,6 +52,12 @@ webpush.setVapidDetails(
 const MAX_PUSH = 200
 const MAX_OFFICE_NAME = 60
 const MAX_TEXT = 100
+/** 办公室发来的 key 是 64 位 sha256 十六进制；更长的算 bad（.in() 的值要进网址，不能太长） */
+const MAX_KEY = 80
+/** .in() 一次最多带几个值：PostgREST 把它放在网址里，太长网关直接拒 */
+const IN_CHUNK = 100
+const chunks = <T,>(a: T[]): T[][] =>
+  Array.from({ length: Math.ceil(a.length / IN_CHUNK) }, (_, i) => a.slice(i * IN_CHUNK, (i + 1) * IN_CHUNK))
 const DAY = 86400_000
 const AGENT_STATES = ['working', 'idle', 'done', 'error']
 
@@ -86,7 +92,7 @@ function parseLead(v: unknown): Incoming | null {
   const k = key.trim()
   const t = Date.parse(at)
   const norm = phone.length <= 40 ? normalizePhone(phone) : ''
-  if (!k || k.length > 200 || !norm || !Number.isFinite(t)) return null
+  if (!k || k.length > MAX_KEY || !norm || !Number.isFinite(t)) return null
   return {
     key: k,
     name: name.trim().slice(0, MAX_TEXT),
@@ -125,24 +131,20 @@ async function pushLeads(c: Ctx) {
   if (good.length === 0) return { added: 0, known, bad }
 
   /* 库里已经有的：同 key 或同号码（不管在池里、被持有、还是在垃圾桶），一概不动 */
-  const byKey = (check(
-    await c.admin
-      .from('sales_leads')
-      .select('source_key, phone_hash')
-      .eq('office_id', c.officeId)
-      .in('source_key', good.map((g) => g.key)),
-    '查重失败',
-  ) ?? []) as { source_key: string | null; phone_hash: string }[]
-  const byHash = (check(
-    await c.admin
-      .from('sales_leads')
-      .select('source_key, phone_hash')
-      .eq('office_id', c.officeId)
-      .in('phone_hash', good.map((g) => g.hash)),
-    '查重失败',
-  ) ?? []) as { source_key: string | null; phone_hash: string }[]
-  const haveKeys = new Set(byKey.concat(byHash).map((r) => r.source_key))
-  const haveHashes = new Set(byKey.concat(byHash).map((r) => r.phone_hash))
+  const found: { source_key: string | null; phone_hash: string }[] = []
+  for (const col of ['source_key', 'phone_hash'] as const) {
+    const vals = good.map((g) => (col === 'source_key' ? g.key : g.hash))
+    for (const part of chunks(vals)) {
+      found.push(
+        ...((check(
+          await c.admin.from('sales_leads').select('source_key, phone_hash').eq('office_id', c.officeId).in(col, part),
+          '查重失败',
+        ) ?? []) as { source_key: string | null; phone_hash: string }[]),
+      )
+    }
+  }
+  const haveKeys = new Set(found.map((r) => r.source_key))
+  const haveHashes = new Set(found.map((r) => r.phone_hash))
 
   const rows: Row[] = []
   for (const g of good) {
@@ -322,22 +324,37 @@ async function tick(c: Ctx) {
 
   await sweepOffice(c.admin, c.officeId, c.now)
 
-  /* 90 天没动过的：名字和号码清掉（只留号码的哈希用来认重复） */
+  /*
+   * 90 天没动过的：名字和号码清掉（只留号码的哈希用来认重复）。
+   * 更新自己再带一遍 last_touch / purged 做条件：读和写之间有人刚动过这条线索，
+   * 就改不到它（清掉的东西找不回来）。池里的没号码没法打，顺手进垃圾桶；被持有的保持原状态。
+   */
+  const cutoff = iso(c.now - PURGE_MS)
   const stale = (check(
     await c.admin
       .from('sales_leads')
-      .select('id')
+      .select('id, state')
       .eq('office_id', c.officeId)
       .eq('purged', false)
-      .lt('last_touch', iso(c.now - PURGE_MS)),
+      .lt('last_touch', cutoff),
     '读过期线索失败',
-  ) ?? []) as { id: string }[]
-  if (stale.length > 0) {
+  ) ?? []) as { id: string; state: string }[]
+  const wipe = { name_enc: null, phone_enc: null, purged: true }
+  for (const part of chunks(stale.filter((s) => s.state === 'pool').map((s) => s.id))) {
     check(
       await c.admin
         .from('sales_leads')
-        .update({ name_enc: null, phone_enc: null, purged: true })
-        .in('id', stale.map((s) => s.id)),
+        .update({ ...wipe, state: 'bin' })
+        .in('id', part)
+        .eq('state', 'pool')
+        .eq('purged', false)
+        .lt('last_touch', cutoff),
+      '清个人资料失败',
+    )
+  }
+  for (const part of chunks(stale.filter((s) => s.state !== 'pool').map((s) => s.id))) {
+    check(
+      await c.admin.from('sales_leads').update(wipe).in('id', part).eq('purged', false).lt('last_touch', cutoff),
       '清个人资料失败',
     )
   }
@@ -348,34 +365,35 @@ async function tick(c: Ctx) {
   const waiting = (check(
     await c.admin
       .from('sales_leads')
-      .select('id, project, received_at')
+      .select('id, project, received_at, last_touch')
       .eq('office_id', c.officeId)
       .eq('state', 'pool')
       .eq('purged', false)
       .is('alerted_at', null)
-      .lte('received_at', iso(c.now - UNCLAIMED_ALERT_MS)),
+      .lte('received_at', iso(c.now - UNCLAIMED_ALERT_MS))
+      .lte('last_touch', iso(c.now - UNCLAIMED_ALERT_MS)),
     '读池子失败',
-  ) ?? []) as { id: string; project: string | null; received_at: string }[]
+  ) ?? []) as { id: string; project: string | null; received_at: string; last_touch: string }[]
   let alerts: { leadId: string; project: string; waitedMin: number }[] = []
   if (waiting.length > 0) {
     /* 带着 alerted_at 为空做条件：两台同时 tick 也只有一个拿到这条 */
-    const changed = (check(
-      await c.admin
-        .from('sales_leads')
-        .update({ alerted_at: iso(c.now) })
-        .in('id', waiting.map((w) => w.id))
-        .is('alerted_at', null)
-        .select('id'),
-      '记已提醒失败',
-    ) ?? []) as { id: string }[]
-    const won = new Set(changed.map((r) => r.id))
+    const won = new Set<string>()
+    for (const part of chunks(waiting.map((w) => w.id))) {
+      const changed = (check(
+        await c.admin.from('sales_leads').update({ alerted_at: iso(c.now) }).in('id', part).is('alerted_at', null).select('id'),
+        '记已提醒失败',
+      ) ?? []) as { id: string }[]
+      for (const r of changed) won.add(r.id)
+    }
+    /* 等待从 received_at 和 last_touch 里较晚的那个算起（补录的旧线索、放回池的线索都是从进池那一刻起等） */
+    const since = (w: (typeof waiting)[number]) => Math.max(ms(w.received_at) ?? 0, ms(w.last_touch) ?? 0)
     alerts = waiting
       .filter((w) => won.has(w.id))
-      .sort((a, b) => (ms(a.received_at) ?? 0) - (ms(b.received_at) ?? 0))
+      .sort((a, b) => since(a) - since(b))
       .map((w) => ({
         leadId: w.id,
         project: w.project ?? '',
-        waitedMin: Math.max(0, Math.floor((c.now - (ms(w.received_at) ?? c.now)) / 60_000)),
+        waitedMin: Math.max(0, Math.floor((c.now - since(w)) / 60_000)),
       }))
   }
   return { alerts }

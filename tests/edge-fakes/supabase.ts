@@ -53,6 +53,8 @@ export const fake = {
    * 「调了什么、拿回什么」跑得通。
    */
   rpcs: {} as Record<string, (args: Record<string, unknown>) => unknown>,
+  /** 每次 .in() 带了几个值（钉「查询没把几百个 id 塞进网址」） */
+  inSizes: [] as number[],
   /** 让 update 报错（一行都不改），模拟「钱扣了之后那一下写失败」 */
   updateError: null as string | null,
   /**
@@ -176,6 +178,7 @@ export function createClient(_url: string, _key: string) {
         return api
       },
       in: (c: string, vs: unknown[]) => {
+        fake.inSizes.push(vs.length)
         ins.push([c, vs])
         return api
       },

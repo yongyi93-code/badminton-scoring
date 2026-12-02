@@ -91,6 +91,8 @@ beforeEach(async () => {
   vi.setSystemTime(T0)
   fake.pushed = []
   fake.maxRows = null
+  fake.onUpdate = null
+  fake.inSizes = []
   fake.rpcs = { ...salesRpcs }
   fake.views = {}
   fake.db = {
@@ -154,6 +156,16 @@ describe('push', () => {
     expect(leads()[0]).toMatchObject({ state: 'bin', not_interested: 2 })
   })
 
+  it('200 keys push fine with .in() chunks of at most 100; an 81-char key is bad', async () => {
+    const many = Array.from({ length: 200 }, (_, i) => mk(i, { key: 'a'.repeat(64) + String(i) }))
+    fake.inSizes = []
+    expect((await push(many)).body).toEqual({ added: 200, known: 0, bad: 0 })
+    expect(Math.max(...fake.inSizes)).toBeLessThanOrEqual(100)
+    expect((await push(many)).body).toEqual({ added: 0, known: 200, bad: 0 })
+    expect((await push([mk(999, { key: 'b'.repeat(81) })])).body).toEqual({ added: 0, known: 0, bad: 1 })
+    expect((await push([mk(998, { key: 'b'.repeat(80) })])).body).toEqual({ added: 1, known: 0, bad: 0 })
+  })
+
   it('bad entries are counted, not thrown', async () => {
     const r = await push([mk(1, { phone: '12345' }), mk(2, { name: 5 }), null, mk(3, { at: 'not a date' }), mk(4)])
     expect(r.status).toBe(200)
@@ -171,8 +183,8 @@ describe('push', () => {
 
 describe('tick: alerts', () => {
   it('a lead waiting 31 min is alerted once; 29 min is not', async () => {
-    await seedLead('old', { received_at: iso(T0 - 31 * MIN) })
-    await seedLead('new', { received_at: iso(T0 - 29 * MIN) })
+    await seedLead('old', { received_at: iso(T0 - 31 * MIN), last_touch: iso(T0 - 31 * MIN) })
+    await seedLead('new', { received_at: iso(T0 - 29 * MIN), last_touch: iso(T0 - 29 * MIN) })
     const a = await tick()
     expect(a.status).toBe(200)
     expect(a.body).toEqual({ alerts: [{ leadId: 'old', project: 'Sky Villa', waitedMin: 31 }] })
@@ -202,6 +214,62 @@ describe('tick: purge', () => {
     const out = e.body!.leads as Row[]
     expect(out.find((l) => l.id === 'stale')).toMatchObject({ name: '', phone: '' })
     expect(out.find((l) => l.id === 'fresh')).toMatchObject({ name: 'Seed Name', phone: '0123000111' })
+  })
+})
+
+describe('tick: alert clock', () => {
+  it('backfilled history is not alerted until 30 min after it was pushed', async () => {
+    await push([mk(1, { at: iso(T0 - 2 * DAY) })])
+    expect((await tick()).body).toEqual({ alerts: [] })
+    vi.setSystemTime(T0 + 29 * MIN)
+    expect((await tick()).body).toEqual({ alerts: [] })
+    vi.setSystemTime(T0 + 31 * MIN)
+    const r = await tick()
+    expect((r.body!.alerts as Row[]).map((a) => a.waitedMin)).toEqual([31])
+  })
+
+  it('a lead released back to the pool waits 30 min again', async () => {
+    await seedLead('r1', {
+      received_at: iso(T0 - DAY),
+      last_touch: iso(T0 - DAY),
+      state: 'held',
+      holder: BOB,
+      claimed_at: iso(T0 - 3 * 3600_000),
+    })
+    await tick() /* 持有超过 2 小时没报结果：放回池 */
+    expect(leads()[0]).toMatchObject({ state: 'pool', holder: null, last_touch: iso(T0) })
+    expect((await tick()).body).toEqual({ alerts: [] })
+    vi.setSystemTime(T0 + 31 * MIN)
+    expect((await tick()).body).toEqual({ alerts: [{ leadId: 'r1', project: 'Sky Villa', waitedMin: 31 }] })
+  })
+})
+
+describe('tick: purge details', () => {
+  it('a lead touched between the select and the update is not purged', async () => {
+    await seedLead('race', { last_touch: iso(T0 - 91 * DAY) })
+    fake.onUpdate = (t) => {
+      if (t === 'sales_leads') leads()[0].last_touch = iso(T0)
+    }
+    await tick()
+    expect(leads()[0]).toMatchObject({ purged: false, state: 'pool' })
+    expect(leads()[0].phone_enc).not.toBeNull()
+  })
+
+  it('a purged pool lead goes to the bin; a held one keeps its state', async () => {
+    await seedLead('p', { last_touch: iso(T0 - 91 * DAY) })
+    await seedLead('h', { last_touch: iso(T0 - 91 * DAY), state: 'held', holder: BOB, claimed_at: iso(T0 - 91 * DAY), result: 'others', result_at: iso(T0 - 91 * DAY) })
+    await tick()
+    expect(leads().find((l) => l.id === 'p')).toMatchObject({ purged: true, state: 'bin' })
+    expect(leads().find((l) => l.id === 'h')).toMatchObject({ purged: true, state: 'held', phone_enc: null })
+  })
+
+  it('250 stale leads are purged with .in() chunks of at most 100', async () => {
+    for (let i = 0; i < 250; i++) await seedLead(`s${i}`, { last_touch: iso(T0 - 91 * DAY) })
+    fake.inSizes = []
+    await tick()
+    expect(leads().every((l) => l.purged === true)).toBe(true)
+    expect(Math.max(...fake.inSizes)).toBeLessThanOrEqual(100)
+    expect(fake.inSizes.length).toBeGreaterThanOrEqual(3)
   })
 })
 

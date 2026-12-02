@@ -371,7 +371,7 @@ async function release(c: Ctx) {
   const role = await requireMember(c.admin, lead!.office_id, c.uid)
   if (role !== 'leader' && lead!.holder !== c.uid) fail(403, 'not-holder')
   if (lead!.state !== 'held' || !lead!.holder) fail(409, 'not-held')
-  if (!(await updateHeld(c, leadId, lead!.holder!, patchToRow(releasePatch())))) fail(409, 'taken')
+  if (!(await updateHeld(c, leadId, lead!.holder!, patchToRow({ ...releasePatch(), lastTouch: c.now })))) fail(409, 'taken')
   await event(c, lead!.office_id, leadId, c.uid, 'release')
   return { ok: true }
 }
@@ -575,7 +575,7 @@ async function remove(c: Ctx) {
     '读线索失败',
   ) ?? []) as { id: string }[]
   for (const l of held) {
-    if (await updateHeld(c, l.id, target as string, patchToRow(releasePatch()))) {
+    if (await updateHeld(c, l.id, target as string, patchToRow({ ...releasePatch(), lastTouch: c.now }))) {
       await event(c, office.id, l.id, target as string, 'removed_member')
     }
   }

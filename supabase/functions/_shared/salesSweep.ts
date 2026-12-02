@@ -104,7 +104,7 @@ export async function sweepOffice(admin: Admin, officeId: string, now: number): 
     if (!hit) continue
     let q = admin
       .from('sales_leads')
-      .update(patchToRow(hit.patch))
+      .update(patchToRow({ ...hit.patch, lastTouch: now }))
       .eq('id', r.id)
       .eq('state', 'held')
     q = old.result === null ? q.is('result', null) : q.eq('result', old.result)
