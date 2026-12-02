@@ -55,6 +55,11 @@ export default defineConfig({
           if (id.includes('node_modules/react/')) return 'vendor-react'
           if (id.includes('node_modules/scheduler')) return 'vendor-react'
           if (id.includes('node_modules/@supabase')) return 'vendor-supabase'
+          /*
+           * 销售室的 3D 办公室：three.js + 场景，只有打开销售室才下（SalesStage 懒加载）。
+           * 起个固定的名字，好让下面的 Service Worker 把它排除在预缓存之外。
+           */
+          if (id.includes('node_modules/three/') || id.includes('/src/office/')) return 'office3d'
           return undefined
         },
         /*
@@ -156,8 +161,21 @@ export default defineConfig({
          * 而那一刻他反正在联网（不联网连球局都拉不到）。
          * 下过一次之后离线照样穿得上。
          */
-        globIgnores: ['assets/dress/**'],
+        globIgnores: ['assets/dress/**', 'assets/office3d-*'],
         runtimeCaching: [
+          {
+            /*
+             * 销售室的 3D 场景（three.js，压缩后一百多 KB）同理：只有销售部的人用得着，
+             * 不让每个球友装 App 时都下一遍。打开销售室时现下，下过就留着。
+             */
+            urlPattern: ({ url }: { url: URL }) => url.pathname.includes('/assets/office3d-'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'rally-office3d',
+              expiration: { maxEntries: 6, maxAgeSeconds: 180 * 24 * 60 * 60, purgeOnQuotaError: true },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
           {
             /*
              * 下过就一直用本地那份，不再回头问服务器 ——
