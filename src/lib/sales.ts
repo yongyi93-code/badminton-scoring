@@ -1,0 +1,222 @@
+import { pick } from '@/lib/i18n'
+import { supabase } from '@/lib/supabase'
+
+/* ------------------------------------------------------------------ *
+ * 销售部（客户端这一半）
+ *
+ * 服务端是 supabase/functions/sales：所有读写都走它，客户端碰不到
+ * 线索表。这里只做三件事：叫它、把它的短代码翻成人话、几个纯小工具。
+ * 号码只在「我的顾客」（坐着的时候）和组长那一屏出现 —— 这里不缓存任何一条。
+ * ------------------------------------------------------------------ */
+
+export type Result = 'npu' | 'followup' | 'appt' | 'not_interested' | 'others'
+
+export type OfficeRole = 'leader' | 'agent'
+export type OfficeItem = { id: string; name: string; role: OfficeRole }
+
+export type SeatItem = { seat: number; name: string | null; me: boolean }
+export type PoolItem = { id: string; project: string; ageMin: number }
+export type MineItem = {
+  id: string
+  project: string
+  result: Result | null
+  followOn: string | null
+  apptAt: number | null
+  name?: string
+  phone?: string
+}
+export type Reminder = { leadId: string; kind: 'followup' | 'appt'; at: string | number }
+export type RoomData = {
+  seats: SeatItem[]
+  mySeat: number | null
+  pool: PoolItem[]
+  mine: MineItem[]
+  reminders: Reminder[]
+  scene: object | null
+}
+
+export type LeaderLead = {
+  id: string
+  project: string
+  name: string
+  phone: string
+  source: string | null
+  state: 'pool' | 'held' | 'bin'
+  result: Result | null
+  holder: string | null
+  holderName: string | null
+  assigned: boolean
+  receivedAt: number | null
+  claimedAt: number | null
+  resultAt: number | null
+  followOn: string | null
+  apptAt: number | null
+  notInterested: number
+}
+export type LeaderData = {
+  leads: LeaderLead[]
+  seats: { seat: number; uid: string | null; name: string | null }[]
+  members: { uid: string; name: string; removed: boolean }[]
+  views: { leadId: string; name: string; at: number | null }[]
+  code: string | null
+}
+
+export class SalesError extends Error {
+  code: string
+  constructor(code: string) {
+    super(code)
+    this.name = 'SalesError'
+    this.code = code
+  }
+}
+
+/** 叫 sales 函数。出错一律抛 SalesError(短代码)；网络 / 没接云端是 'network' / 'offline' */
+export async function salesCall<T>(action: string, body: object = {}): Promise<T> {
+  if (!supabase) throw new SalesError('offline')
+  const { data, error } = await supabase.functions.invoke('sales', { body: { ...body, action } })
+  if (error) {
+    const ctx = (error as { context?: unknown }).context
+    if (typeof Response !== 'undefined' && ctx instanceof Response) {
+      try {
+        const said = ((await ctx.json()) as { error?: unknown })?.error
+        if (typeof said === 'string' && said) throw new SalesError(said)
+      } catch (e) {
+        if (e instanceof SalesError) throw e
+      }
+      throw new SalesError('server')
+    }
+    throw new SalesError('network')
+  }
+  return data as T
+}
+
+/* ------------------------------------------------------------------ *
+ * 纯小工具
+ * ------------------------------------------------------------------ */
+
+export function resultLabel(r: Result): string {
+  switch (r) {
+    case 'npu':
+      return 'NPU'
+    case 'followup':
+      return 'FOLLOWUP'
+    case 'appt':
+      return 'APPT'
+    case 'not_interested':
+      return 'NOT INTERESTED'
+    case 'others':
+      return 'OTHERS'
+  }
+}
+
+export function ageText(min: number): string {
+  const m = Math.max(0, Math.floor(min))
+  if (m < 1) return '刚刚'
+  if (m < 60) return `${m} 分钟`
+  if (m < 1440) return `${Math.floor(m / 60)} 小时`
+  return `${Math.floor(m / 1440)} 天`
+}
+
+const MYT = 8 * 3600_000
+const DAY = 86400_000
+const mytDate = (ms: number) => new Date(ms + MYT).toISOString().slice(0, 10)
+
+/** 跟进日期能选的：明天起的 4 天（马来西亚日历） */
+export function followOnChoices(now: number): string[] {
+  return [1, 2, 3, 4].map((k) => mytDate(now + k * DAY))
+}
+
+export function telHref(phone: string): string {
+  return `tel:${String(phone ?? '').replace(/\D/g, '')}`
+}
+
+/** 约见的日期 + 时间（都按马来西亚时间）→ 毫秒；缺一个 → null */
+export function apptAtMs(date: string, time: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return null
+  const t = Date.parse(`${date}T${time}:00+08:00`)
+  return Number.isFinite(t) ? t : null
+}
+
+/** 短代码 → 人话 */
+export function salesErrorText(code: string): string {
+  const zh: Record<string, string> = {
+    taken: '被抢走了',
+    full: '你手上已经有 5 个，先处理或放回',
+    'not-seated': '要先坐下',
+    'leader-no-seat': '领导只管，不坐椅子',
+    'not-member': '你已经不是这间办公室的成员',
+    'bad-code': '这个 code 不对',
+    'need-name': '要填一个名字',
+    'need-date': '要选一个跟进日期',
+    'date-too-far': '跟进日期太远了，最多 4 天内',
+    'need-time': '要填一个还没过去的约见时间',
+    'need-note': 'OTHERS 要写一句备注',
+    'bad-result': '这个结果不对',
+    'in-bin': '这条在垃圾桶里，先恢复',
+    exists: '这个号码已经有了',
+    'bad-phone': '号码不对',
+    'not-leader': '只有组长能这样',
+    'not-holder': '这条不在你手上',
+    'not-held': '这条已经不在手上了',
+    'not-bin': '这条不在垃圾桶里',
+    'no-lead': '找不到这条顾客',
+    auth: '请先登录',
+    offline: '没有连上云端',
+    network: '网络不通，再试一次',
+    server: '服务出错了，等一下再试',
+  }
+  const en: Record<string, string> = {
+    taken: 'Someone got it first',
+    full: 'You already hold 5. Deal with one or put it back.',
+    'not-seated': 'Sit down first',
+    'leader-no-seat': 'Leaders manage, they do not take a seat',
+    'not-member': 'You are no longer a member of this office',
+    'bad-code': 'That code is wrong',
+    'need-name': 'Enter a name',
+    'need-date': 'Pick a follow-up date',
+    'date-too-far': 'Follow-up date is too far (4 days max)',
+    'need-time': 'Enter an appointment time in the future',
+    'need-note': 'OTHERS needs a note',
+    'bad-result': 'Not a valid result',
+    'in-bin': 'It is in the bin, restore it first',
+    exists: 'That number is already in',
+    'bad-phone': 'Bad phone number',
+    network: 'No connection, try again',
+    server: 'Server error, try again later',
+  }
+  const zhText = zh[code]
+  if (!zhText) return pick(`出错了（${code}）`, `Something went wrong (${code})`)
+  return pick(zhText, en[code] ?? zhText)
+}
+
+/* ------------------------------------------------------------------ *
+ * 连接办公室电脑（office-register）
+ *
+ * 钥匙只回这一次：调用方拿到就放在组件自己的 state 里给人抄，
+ * 不进 localStorage、不进任何 store。
+ * ------------------------------------------------------------------ */
+export type RegisterResult = { ok: true; key: string } | { ok: false; reason: 'has-office' | 'error' }
+
+export async function registerOffice(): Promise<RegisterResult> {
+  if (!supabase) return { ok: false, reason: 'error' }
+  try {
+    const { data, error } = await supabase.functions.invoke('office-register', { body: {} })
+    if (error) {
+      const ctx = (error as { context?: unknown }).context
+      if (typeof Response !== 'undefined' && ctx instanceof Response) {
+        const said = ((await ctx.json().catch(() => null)) as { error?: unknown } | null)?.error
+        if (said === 'has-office') return { ok: false, reason: 'has-office' }
+      }
+      return { ok: false, reason: 'error' }
+    }
+    const key = (data as { key?: unknown } | null)?.key
+    return typeof key === 'string' && key ? { ok: true, key } : { ok: false, reason: 'error' }
+  } catch {
+    return { ok: false, reason: 'error' }
+  }
+}
+
+/** 地址是不是组长页的深链（办公室页面链到 <appUrl>/#/sales-leader） */
+export function isSalesLeaderHash(hash: string): boolean {
+  return /^#\/?sales-leader\/?$/.test(hash)
+}

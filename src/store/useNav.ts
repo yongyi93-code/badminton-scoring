@@ -90,6 +90,10 @@ export type Route =
   /* 带 tournamentId = 回去改这一场的名单；不带 = 开一场新的 */
   | { name: 'tournamentSetup'; tournamentId?: string }
   | { name: 'bracket'; tournamentId: string }
+  /** 销售部：我的办公室们、办公室里的座位和顾客、组长的管理屏 */
+  | { name: 'offices' }
+  | { name: 'salesRoom'; officeId: string }
+  | { name: 'salesLeader'; officeId: string }
   /** 隐私政策 / 服务条款。谁都看得到，不用登录 */
   | { name: 'legal'; tab?: 'privacy' | 'terms' }
 

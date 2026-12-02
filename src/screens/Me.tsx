@@ -1004,6 +1004,16 @@ export function Me() {
               />
             </div>
 
+            {/* 销售部：地产 agent 的办公室（进办公室、坐座位、拿顾客） */}
+            <div className="border-line rounded-card overflow-hidden border">
+              <MenuRow
+                icon={<span aria-hidden>🏢</span>}
+                tile="amber"
+                title={t('办公室', 'Offices')}
+                onClick={() => push({ name: 'offices' })}
+              />
+            </div>
+
             {/* ---------------------------------------------------------- *
               管理那几行，从「好友」里拆出来单独一组。
 

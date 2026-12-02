@@ -27,6 +27,10 @@ import { Legal } from '@/screens/Legal'
 import { Tournaments } from '@/screens/Tournaments'
 import { TournamentSetup } from '@/screens/TournamentSetup'
 import { Bracket } from '@/screens/Bracket'
+import { Offices } from '@/screens/Offices'
+import { SalesRoom } from '@/screens/SalesRoom'
+import { SalesLeader } from '@/screens/SalesLeader'
+import { useSalesLeaderLink } from '@/lib/salesLink'
 import { setRoute } from '@/lib/errorlog'
 import { TabBar } from '@/components/TabBar'
 import { ProgressProvider } from '@/store/progress'
@@ -56,6 +60,8 @@ export default function App() {
 
   /* 点了推送通知，落到该落的那一屏（冷启动和已经开着两条路都管） */
   useOpenFromPush()
+  /* #/sales-leader：登录后去组长页（和上面那条互不相干） */
+  useSalesLeaderLink()
 
   /*
    * 我在不在打球，报给好友看。
@@ -191,6 +197,12 @@ function screenFor(route: ReturnType<typeof useRoute>) {
       return <TournamentSetup tournamentId={route.tournamentId} />
     case 'bracket':
       return <Bracket tournamentId={route.tournamentId} />
+    case 'offices':
+      return <Offices />
+    case 'salesRoom':
+      return <SalesRoom officeId={route.officeId} />
+    case 'salesLeader':
+      return <SalesLeader officeId={route.officeId} />
     case 'legal':
       return <Legal tab={route.tab} />
   }
