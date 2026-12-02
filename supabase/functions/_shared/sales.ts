@@ -109,7 +109,7 @@ export function applyResult(
   if (l.state !== 'held') return { error: 'not-held' }
   switch (r) {
     case 'npu':
-      return { patch: { result: 'npu', resultAt: now, lastTouch: now } }
+      return { patch: { result: 'npu', resultAt: now, followOn: null, apptAt: null, lastTouch: now } }
     case 'followup': {
       const d = input.followOn
       if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return { error: 'need-date' }
@@ -118,14 +118,14 @@ export function applyResult(
       const days = Math.round((t - Date.parse(mytDate(now) + 'T00:00:00Z')) / DAY)
       if (days < 0) return { error: 'need-date' }
       if (days > MAX_FOLLOW_DAYS) return { error: 'date-too-far' }
-      return { patch: { result: 'followup', resultAt: now, followOn: d, lastTouch: now } }
+      return { patch: { result: 'followup', resultAt: now, followOn: d, apptAt: null, lastTouch: now } }
     }
     case 'appt':
       if (typeof input.apptAt !== 'number' || !Number.isFinite(input.apptAt)) return { error: 'need-time' }
-      return { patch: { result: 'appt', resultAt: now, apptAt: input.apptAt, lastTouch: now } }
+      return { patch: { result: 'appt', resultAt: now, apptAt: input.apptAt, followOn: null, lastTouch: now } }
     case 'others':
-      if (!input.note || !input.note.trim()) return { error: 'need-note' }
-      return { patch: { result: 'others', resultAt: now, lastTouch: now } }
+      if (typeof input.note !== 'string' || !input.note.trim()) return { error: 'need-note' }
+      return { patch: { result: 'others', resultAt: now, followOn: null, apptAt: null, lastTouch: now } }
     case 'not_interested': {
       const n = l.notInterested + 1
       return {

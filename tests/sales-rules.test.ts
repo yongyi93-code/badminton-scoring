@@ -114,6 +114,19 @@ describe('applyResult', () => {
     const o = applyResult(held(), 'others', { note: 'x' }, T0 + 5)
     expect(o).toEqual({ patch: expect.objectContaining({ result: 'others', resultAt: T0 + 5 }) })
   })
+  it('换结果要清掉别的结果留下的字段', () => {
+    const appt = held({ result: 'appt', resultAt: T0, apptAt: T0 + 9 })
+    const toNpu = applyResult(appt, 'npu', {}, T0 + 5)
+    expect(toNpu).toEqual({ patch: expect.objectContaining({ apptAt: null, followOn: null }) })
+    const toFu = applyResult(appt, 'followup', { followOn: '2026-12-04' }, T0 + 5)
+    expect(toFu).toEqual({ patch: expect.objectContaining({ apptAt: null, followOn: '2026-12-04' }) })
+    const fu = held({ result: 'followup', resultAt: T0, followOn: '2026-12-04' })
+    const toAppt = applyResult(fu, 'appt', { apptAt: T0 + 9 }, T0 + 5)
+    expect(toAppt).toEqual({ patch: expect.objectContaining({ followOn: null, apptAt: T0 + 9 }) })
+  })
+  it('OTHERS 的 note 不是字符串 → need-note', () => {
+    expect(applyResult(held(), 'others', { note: 5 as unknown as string }, T0)).toEqual({ error: 'need-note' })
+  })
   it('NOT INTERESTED：第一次回池，第二次进垃圾桶', () => {
     const first = applyResult(held(), 'not_interested', {}, T0)
     expect(first).toEqual({
