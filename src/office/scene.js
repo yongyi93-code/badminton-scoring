@@ -123,6 +123,7 @@ export const SPOTS = {
   massage: { node: 'gWest', p: [-18.6, -1.6], face: Math.PI / 2, sit: true, say: '💆 按摩椅' },
 };
 const LEISURE = Object.keys(SPOTS).filter((k) => !k.startsWith('desk:') && !k.startsWith('talk:'));
+export const BASE_LEISURE = ['coffee', 'coffee2', 'table', 'water', 'window', 'meeting', 'bath'];
 // The sales department's 6 seats: the back row of desks in the Sales room (z −10), where the people who sit down
 // in the RALLY app are drawn (setHumans). seat 1–6 left to right; p is the chair, face: towards the desk.
 // The AI agents work at the front row (z −6), so nobody else ever sits here.
@@ -174,6 +175,10 @@ const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-re
 // script (scripts/export-scene.js) refuses a picture path that does not.
 let remote = false;
 const own = (url) => (remote ? null : url);
+// Base office (remote mode unless init opts.full, i.e. the leader's offices.legacy_full): rooms, desks and chairs only —
+// the downstairs fun rooms stay empty, no reading corner, terrace, car or pets, and the agents only take breaks
+// upstairs. The local office page always gets the full office.
+let full = true;
 let abort = null, resizeObs = null; // window listeners + size watcher of the current init(), undone by dispose()
 const FLOORS = [new THREE.Group(), new THREE.Group()]; // 0 = downstairs (fun), 1 = upstairs (work)
 FLOORS[1].position.y = U;
@@ -323,15 +328,16 @@ function build() {
   root = FLOORS[0];
   curFloor = 0;
   buildFun();
-  buildTerrace();
+  if (full) buildTerrace();
   root = scene;
   buildCity();
-  buildCar();
+  if (full) buildCar();
   root = scene;
 
   // room signs (HTML labels)
   for (const [key, r] of Object.entries(ROOMS)) {
     if (!r.sign) continue;
+    if (!full && (r.floor === 0 || key === 'reading')) continue; // base office: those rooms are empty
     const el = document.createElement('div');
     el.className = 'room-label tap';
     el.textContent = r.label;
@@ -474,30 +480,32 @@ function buildWork() {
   box(1.2, 0.9, 0.5, 0x3c3c3c, -14, 0, 1.4, root, { collide: true }); // printer
   lamp(-12, -1, 18);
 
-  // reading corner: bookshelves, two armchairs, a nap couch
-  for (let i = 0; i < 3; i++) {
-    const x = 1.6 + i * 1.6;
-    box(1.5, 2.2, 0.4, 0xd9c29c, x, 0, 13.7, root, { collide: true });
-    for (let s = 0; s < 4; s++)
-      for (let b = 0; b < 6; b++) box(0.16, 0.36, 0.26, [0xc0392b, 0x2e86c1, 0xf1c40f, 0x27ae60, 0x8e44ad, 0xe67e22][(b + s + i) % 6], x - 0.55 + b * 0.2 + (s % 2) * 0.05, 0.2 + s * 0.5, 13.6, root, { cast: false });
+  if (full) {
+    // reading corner: bookshelves, two armchairs, a nap couch
+    for (let i = 0; i < 3; i++) {
+      const x = 1.6 + i * 1.6;
+      box(1.5, 2.2, 0.4, 0xd9c29c, x, 0, 13.7, root, { collide: true });
+      for (let s = 0; s < 4; s++)
+        for (let b = 0; b < 6; b++) box(0.16, 0.36, 0.26, [0xc0392b, 0x2e86c1, 0xf1c40f, 0x27ae60, 0x8e44ad, 0xe67e22][(b + s + i) % 6], x - 0.55 + b * 0.2 + (s % 2) * 0.05, 0.2 + s * 0.5, 13.6, root, { cast: false });
+    }
+    for (const x of [3, 5]) {
+      box(0.9, 0.42, 0.8, 0xd6c7ad, x, 0, 11.05, root, { collide: true }); // armchair, facing the hall
+      box(0.9, 0.6, 0.2, 0xd6c7ad, x, 0.42, 11.4);
+      for (const s of [-1, 1]) box(0.14, 0.6, 0.8, 0xc8b89c, x + s * 0.45, 0, 11.05);
+    }
+    box(0.5, 0.5, 0.5, 0xd2b68c, 4, 0, 11.2); // side table
+    const tea = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.1, 10), mat(0xffffff));
+    tea.position.set(4, 0.55, 11.2);
+    root.add(tea);
+    box(2.2, 0.42, 0.8, 0xc9c3b6, 11, 0, 12.6, root, { collide: true }); // nap couch
+    box(2.2, 0.55, 0.22, 0xc9c3b6, 11, 0.42, 12.95);
+    box(0.5, 0.18, 0.4, 0xf5f0e6, 10.2, 0.42, 12.6); // pillow
+    plant(-3.3, 13.3);
+    plant(14.8, 13.3);
+    plant(19.3, 3);
+    lamp(4, 9, 20);
+    lamp(11, 9, 18);
   }
-  for (const x of [3, 5]) {
-    box(0.9, 0.42, 0.8, 0xd6c7ad, x, 0, 11.05, root, { collide: true }); // armchair, facing the hall
-    box(0.9, 0.6, 0.2, 0xd6c7ad, x, 0.42, 11.4);
-    for (const s of [-1, 1]) box(0.14, 0.6, 0.8, 0xc8b89c, x + s * 0.45, 0, 11.05);
-  }
-  box(0.5, 0.5, 0.5, 0xd2b68c, 4, 0, 11.2); // side table
-  const tea = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.1, 10), mat(0xffffff));
-  tea.position.set(4, 0.55, 11.2);
-  root.add(tea);
-  box(2.2, 0.42, 0.8, 0xc9c3b6, 11, 0, 12.6, root, { collide: true }); // nap couch
-  box(2.2, 0.55, 0.22, 0xc9c3b6, 11, 0.42, 12.95);
-  box(0.5, 0.18, 0.4, 0xf5f0e6, 10.2, 0.42, 12.6); // pillow
-  plant(-3.3, 13.3);
-  plant(14.8, 13.3);
-  plant(19.3, 3);
-  lamp(4, 9, 20);
-  lamp(11, 9, 18);
   // railing around the stair opening
   const railGlass = (w, d, x, z) => {
     box(w, 1, d, GLASS, x, 0, z, root, { cast: false });
@@ -876,6 +884,7 @@ function buildFun() {
   }
   stairColliders(0);
   neon('⬆ 楼上 · 工作', '#9ad0ff', 2.2, 0.55, sx, 1.9, 13.86, Math.PI);
+  if (!full) return; // base office: the fun rooms below stay empty
 
   // KTV: big screen, speakers, sofa, disco ball
   box(3.8, 2.1, 0.08, 0x111111, -14, 0.45, -13.86, root, { cast: false });
@@ -1461,7 +1470,7 @@ function brain(a, dt) {
   a.nextWander -= dt;
   if (a.nextWander <= 0 || !a.spot || a.spot.startsWith('desk:')) {
     const busy = taken();
-    const free = LEISURE.filter((k) => !busy.has(k) && k !== a.spot);
+    const free = (full ? LEISURE : BASE_LEISURE).filter((k) => !busy.has(k) && k !== a.spot);
     if (a.id === 'pa' && Math.random() < 0.35) goTo(a, 'desk:pa');
     else goTo(a, free[Math.floor(Math.random() * free.length)]);
     a.nextWander = 18 + Math.random() * 22;
@@ -2520,6 +2529,7 @@ export function init(container, labels, opts = {}) {
   const { onAgent } = opts;
   if (renderer) dispose();
   remote = !!opts.remote;
+  full = !remote || !!opts.full;
   abort = new AbortController();
   const { signal } = abort;
   labelsEl = labels;
@@ -2562,7 +2572,7 @@ export function init(container, labels, opts = {}) {
   build();
   setView(2);
   for (const id of Object.keys(AGENT_LOOK)) addAgent(id);
-  for (const d of PETS) addPet(d);
+  if (full) for (const d of PETS) addPet(d);
 
   // click on a person
   const ray = new THREE.Raycaster();
@@ -2930,4 +2940,5 @@ export function dispose() {
   viewHeld.clear();
   walkOnly.visible = false;
   remote = false;
+  full = true;
 }
