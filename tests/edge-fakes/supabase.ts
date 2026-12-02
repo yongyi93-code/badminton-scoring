@@ -55,6 +55,11 @@ export const fake = {
   rpcs: {} as Record<string, (args: Record<string, unknown>) => unknown>,
   /** 让 update 报错（一行都不改），模拟「钱扣了之后那一下写失败」 */
   updateError: null as string | null,
+  /**
+   * 每次 update 真改行之前先调一下（表名）。用来模拟「读完之后、写之前
+   * 别人改了这一行」—— 条件 update 该改不到。
+   */
+  onUpdate: null as ((table: string) => void) | null,
 }
 
 export function createClient(_url: string, _key: string) {
@@ -114,6 +119,7 @@ export function createClient(_url: string, _key: string) {
 
     const runUpdate = (p: Row) => {
       if (fake.updateError) return { data: null, error: { message: fake.updateError } }
+      fake.onUpdate?.(table)
       const hit = rows()
       for (const r of hit) Object.assign(r, p)
       return { data: hit, error: null }

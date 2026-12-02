@@ -82,6 +82,7 @@ beforeEach(() => {
   phoneN = 0
   fake.maxRows = null
   fake.updateError = null
+  fake.onUpdate = null
   fake.tokens = { 'tok-leader': LEADER, 'tok-bob': BOB, 'tok-carol': CAROL, 'tok-dave': DAVE }
   fake.views = {}
   fake.db = {
@@ -480,6 +481,50 @@ describe('leader', () => {
     expect((await leader({ action: 'add', name: 'X', phone: '', project: '' })).status).toBe(400)
     expect((await bob({ action: 'add', name: 'X', phone: '0129999999', project: '' })).status).toBe(403)
     expect(events('add')).toHaveLength(1)
+  })
+})
+
+describe('the leader never sits or claims', () => {
+  it('sit and claim are 403 leader-no-seat', async () => {
+    const id = await addLead()
+    const s = await leader({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    expect(s.status).toBe(403)
+    expect(s.body).toEqual({ error: 'leader-no-seat' })
+    expect(fake.db.sales_seats).toHaveLength(0)
+    const c = await leader({ action: 'claim', leadId: id })
+    expect(c.status).toBe(403)
+    expect(c.body).toEqual({ error: 'leader-no-seat' })
+    expect(lead(id).state).toBe('pool')
+  })
+})
+
+describe('sweep races', () => {
+  it('a sweep whose read is stale does not undo a fresh FOLLOWUP', async () => {
+    await joinA(bob, 'Bob')
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    const id = await addLead()
+    await bob({ action: 'claim', leadId: id })
+    await bob({ action: 'result', leadId: id, result: 'followup', followOn: mytDate(Date.now()) })
+    tick(4 * 86400_000 + MIN)
+
+    /* 扫的那一下读完之后、写之前，持有人又报了一次 FOLLOWUP */
+    let renewed = false
+    fake.onUpdate = (table) => {
+      if (table !== 'sales_leads' || renewed) return
+      renewed = true
+      Object.assign(lead(id), { result_at: new Date(Date.now()).toISOString(), follow_on: mytDate(Date.now()) })
+    }
+    await leader({ action: 'leader', officeId: OFFICE_A })
+    expect(renewed).toBe(true)
+    expect(lead(id)).toMatchObject({ state: 'held', holder: BOB, result: 'followup' })
+    expect(events('expired_followup')).toHaveLength(0)
+
+    /* 没人插队的话照样放回池 */
+    fake.onUpdate = null
+    tick(4 * 86400_000 + MIN)
+    await leader({ action: 'leader', officeId: OFFICE_A })
+    expect(lead(id)).toMatchObject({ state: 'pool', holder: null })
+    expect(events('expired_followup')).toHaveLength(1)
   })
 })
 

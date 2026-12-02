@@ -7,7 +7,8 @@
  * sales 函数每次 room / claim / leader 先跑一遍；Task 4 的定时任务也用它。
  *
  * 两个人同时轮询会同时跑这一段：线索的 update 带着旧的 state / result /
- * holder 做条件，只有一个真改到行，事件也只有那一个记。
+ * holder / result_at / claimed_at 做条件，只有一个真改到行，事件也只有
+ * 那一个记；持有人在读和写之间刚报过结果的，也改不到。
  *
  * 还有库里的行（snake_case、时间是 timestamptz 字符串）和 sales.ts 的
  * Lead（camelCase、毫秒）之间怎么换，也住在这里。
@@ -108,6 +109,12 @@ export async function sweepOffice(admin: Admin, officeId: string, now: number): 
       .eq('state', 'held')
     q = old.result === null ? q.is('result', null) : q.eq('result', old.result)
     q = old.holder === null ? q.is('holder', null) : q.eq('holder', old.holder)
+    /*
+     * 还要对上读到的那一刻的时间：持有人刚好在这之间又报了一次 FOLLOWUP
+     * （result 一样、result_at 新了），这一下就改不到，不会把刚续上的放回池
+     */
+    q = r.result_at == null ? q.is('result_at', null) : q.eq('result_at', r.result_at)
+    q = r.claimed_at == null ? q.is('claimed_at', null) : q.eq('claimed_at', r.claimed_at)
     const { data: changed, error } = await q.select('id')
     if (error) throw new Error(`放回池失败：${error.message}`)
     if (!changed || (changed as unknown[]).length === 0) continue

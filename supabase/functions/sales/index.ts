@@ -14,9 +14,9 @@
  *   room    { officeId, active }     → { seats, mySeat, pool, mine, reminders, scene }
  *                                      先收过期的座位和线索；坐着才看得到池子和名字号码，
  *                                      每露出一个号码记一行 sales_phone_views
- *   sit     { officeId, seat }       → { ok }   409 taken
+ *   sit     { officeId, seat }       → { ok }   409 taken；组长 403 leader-no-seat
  *   stand                            → { ok }
- *   claim   { leadId }               → { ok }   403 not-seated / 409 taken / full
+ *   claim   { leadId }               → { ok }   403 not-seated / leader-no-seat / 409 taken / full
  *   result  { leadId, result, note?, followOn?, apptAt? } → { ok }   400 规则的错
  *   release { leadId }               → { ok }   持有人或组长
  *
@@ -286,7 +286,8 @@ async function sit(c: Ctx) {
   const officeId = officeIdOf(c.body)
   const seat = c.body.seat
   if (typeof seat !== 'number' || !Number.isInteger(seat) || seat < 1 || seat > SEATS) fail(400, 'bad-seat')
-  await requireMember(c.admin, officeId, c.uid)
+  /* 组长不坐、不认领：他那一屏（leader）什么都看得到 */
+  if ((await requireMember(c.admin, officeId, c.uid)) === 'leader') fail(403, 'leader-no-seat')
   const cur = await seatOf(c.admin, c.uid)
   /* 已经坐在这里：不动，出勤不多记一段 */
   if (cur && cur.office_id === officeId && Number(cur.seat) === seat) return { ok: true }
@@ -306,10 +307,13 @@ async function stand(c: Ctx) {
 
 async function claim(c: Ctx) {
   const leadId = leadIdOf(c.body)
+  /* 组长不认领自己办公室的线索（没坐着也先给这个错，说清楚为什么） */
+  const target = await leadById(c.admin, leadId)
+  if (target && (await roleIn(c.admin, target.office_id, c.uid)) === 'leader') fail(403, 'leader-no-seat')
   const seat = await seatOf(c.admin, c.uid)
   if (!seat) fail(403, 'not-seated')
   const officeId = seat!.office_id
-  await requireMember(c.admin, officeId, c.uid)
+  if ((await requireMember(c.admin, officeId, c.uid)) === 'leader') fail(403, 'leader-no-seat')
   await sweepOffice(c.admin, officeId, c.now)
   const res = check(
     await c.admin.rpc('sales_claim', { p_uid: c.uid, p_office: officeId, p_lead: leadId, p_max: MAX_HELD }),
