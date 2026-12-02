@@ -26,6 +26,15 @@ export type Player = {
    * 可选：本地建的球员在没登录时就是无主的，之后认领才补上。
    */
   ownerId?: string | null
+  /**
+   * 这个名字已经并进了谁（球员 id）。
+   *
+   * 别人帮忙加的名字，本人注册后认领、而他已经有自己的名字时，
+   * 两边战绩并成一个，这一个就收起来（archived）并记下去向。
+   * 记下来是为了让它不会再出现在「可以认领」的名单上，
+   * 也让以后查数据的人知道它去哪了。见 lib/claimPlayer.ts。
+   */
+  mergedInto?: string
 }
 
 export type Rules = {
