@@ -1,6 +1,7 @@
 import { pick } from './i18n'
 import { chronological, decidedMatches, matchWinnerBySets } from './ranking'
 import { challengeCoins } from './challenges'
+import { predictionNet } from './predictions'
 import {
   DRESS_ITEMS,
   DRESS_SLOTS,
@@ -9,7 +10,7 @@ import {
   dressStartersFor,
   dressUpFor,
 } from './dressup'
-import type { Match, TeamSide } from '@/types'
+import type { Match, Prediction, TeamSide } from '@/types'
 
 /* ------------------------------------------------------------------ *
  * 角色养成
@@ -935,10 +936,16 @@ export const coinCountable = (m: Match) => !tooQuick(m)
  * 挑战的金币加在这里，而不是 replayMatches 里：挑战按周结算，
  * 不属于任何一场比赛，塞进逐场重放会让「这一场赚了多少」对不上。
  */
-export const progressOf = (playerId: string, matches: Match[]): Progress => {
+export const progressOf = (
+  playerId: string,
+  matches: Match[],
+  /** 赛前竞猜的押注。传了才把竞猜的输赢算进金币（lib/predictions.ts） */
+  predictions: Prediction[] = [],
+): Progress => {
   const p = progressByPlayer(matches).get(playerId) ?? emptyProgress()
-  const bonus = challengeCoins(playerId, matches, coinCountable)
-  return bonus ? { ...p, coins: p.coins + bonus } : p
+  const bonus =
+    challengeCoins(playerId, matches, coinCountable) + predictionNet(playerId, matches, predictions)
+  return bonus ? { ...p, coins: Math.max(0, p.coins + bonus) } : p
 }
 
 /** 只关心赢了几场的地方用这个 */

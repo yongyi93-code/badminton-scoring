@@ -782,9 +782,10 @@ export function Me() {
     setPicking(true)
   }, [autoAsked, me, uid, sync.state])
 
+  const predictions = useApp((s) => s.predictions)
   const progress = useMemo(
-    () => (me ? progressOf(me.id, matches) : null),
-    [me, matches],
+    () => (me ? progressOf(me.id, matches, predictions) : null),
+    [me, matches, predictions],
   )
   const stats = useMemo(
     () => (me ? computeStats(matches, [me.id])[0] : null),

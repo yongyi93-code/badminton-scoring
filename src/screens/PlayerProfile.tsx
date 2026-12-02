@@ -62,9 +62,10 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
   const push = useNav((s) => s.push)
 
   const avatar = avatarOf(avatars, playerId)
+  const predictions = useApp((s) => s.predictions)
   const avatarProgress = useMemo(
-    () => progressOf(playerId, matches),
-    [playerId, matches],
+    () => progressOf(playerId, matches, predictions),
+    [playerId, matches, predictions],
   )
   const level = avatarProgress.level
 

@@ -2,6 +2,7 @@ import { useT } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { rosterForSession, useApp } from '@/store/useApp'
 import { unlockedBy } from '@/lib/achievements'
+import { PredictionResult } from '@/components/PredictionPanel'
 import { useNav } from '@/store/useNav'
 import {
   Body,
@@ -478,6 +479,8 @@ export function MatchResult({ matchId }: { matchId: string }) {
               </div>
             )}
         </Card>
+
+        <PredictionResult match={match} nameOf={nameOf} />
 
         {unlocks.length > 0 && (
           <Card>

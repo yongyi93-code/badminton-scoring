@@ -70,7 +70,11 @@ export function Avatar({ playerId }: { playerId: string }) {
   const player = useMemo(() => playerMap(players).get(playerId), [players, playerId])
   const avatar = avatarOf(avatars, playerId)
 
-  const progress = useMemo(() => progressOf(playerId, matches), [playerId, matches])
+  const predictions = useApp((s) => s.predictions)
+  const progress = useMemo(
+    () => progressOf(playerId, matches, predictions),
+    [playerId, matches, predictions],
+  )
   const { wins, losses, mmr, coins, level } = progress
   const balance = balanceOf(avatar, coins)
   const stage = stageOf(level)

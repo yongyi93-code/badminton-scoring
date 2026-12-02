@@ -30,6 +30,8 @@ import {
   type Announcement,
   type Club,
   type Venue,
+  type Prediction,
+  type TeamSide,
 } from '@/types'
 
 export const STORAGE_KEY = 'badminton-scoring-v1'
@@ -128,6 +130,8 @@ type AppState = {
   avatars: AvatarProfile[]
   /** 人工发的公告。首页快讯里那些是算出来的，这些是有人说的 */
   announcements: Announcement[]
+  /** 赛前竞猜的押注。一注一行同步，见 types.ts 的 Prediction */
+  predictions: Prediction[]
 
   /**
    * 球馆的地址那一份。
@@ -217,6 +221,10 @@ type AppState = {
    * 两个名字同场打过球就拒绝（返回 false）—— 那不可能是同一个人。
    */
   mergePlayerInto: (fromId: string, toId: string) => boolean
+  /** 我押这一场谁赢。再押一次就是改押（覆盖）。规矩见 lib/predictions.ts */
+  predict: (matchId: string, pick: TeamSide, stake: number) => void
+  /** 撤回我这一场的押注（只在开打前有意义） */
+  unpredict: (matchId: string) => void
   /**
    * 换了设备之后，重新认出「我是谁」。
    *
@@ -361,6 +369,7 @@ export const useApp = create<AppState>()(
       matches: [],
       avatars: [],
       announcements: [],
+      predictions: [],
       venues: [],
       meId: null,
       clubs: [],
@@ -414,6 +423,7 @@ export const useApp = create<AppState>()(
           matches: [],
           avatars: [],
           announcements: [],
+          predictions: [],
           venues: [],
           meId: null,
         })
@@ -463,6 +473,20 @@ export const useApp = create<AppState>()(
           ),
         }))
         return true
+      },
+
+      predict(matchId, pick, stake) {
+        const me = get().meId
+        if (!me) return
+        const id = `${matchId}:${me}`
+        const p: Prediction = { id, matchId, by: me, pick, stake, at: Date.now() }
+        set((s) => ({ predictions: [...s.predictions.filter((x) => x.id !== id), p] }))
+      },
+
+      unpredict(matchId) {
+        const me = get().meId
+        if (!me) return
+        set((s) => ({ predictions: s.predictions.filter((x) => x.id !== `${matchId}:${me}`) }))
       },
 
       adoptMe(ownerId) {
@@ -908,6 +932,7 @@ export const useApp = create<AppState>()(
           matches: [],
           avatars: [],
           announcements: [],
+          predictions: [],
           venues: [],
           meId: null,
           clubs: [],
@@ -948,6 +973,7 @@ export const useApp = create<AppState>()(
         matches: s.matches,
         avatars: s.avatars,
         announcements: s.announcements,
+        predictions: s.predictions,
         venues: s.venues,
         meId: s.meId,
         clubs: s.clubs,

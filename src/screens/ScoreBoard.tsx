@@ -1,6 +1,7 @@
 import { pick, useT } from '@/lib/i18n'
 import { useMemo, useState } from 'react'
 import { matchupNotes } from '@/lib/rivalry'
+import { PredictionPanel } from '@/components/PredictionPanel'
 import { rosterForSession, useApp } from '@/store/useApp'
 import { useNav } from '@/store/useNav'
 import {
@@ -623,6 +624,8 @@ export function ScoreBoard({ matchId }: { matchId: string }) {
             )}
           </div>
         )}
+
+        <PredictionPanel match={match} nameOf={nameOf} />
 
         {deuce && !gameOver && (
           <p className="text-warning-600 bg-warning-50 mx-5 mt-3 rounded-btn px-3 py-2 text-center text-label font-medium">
