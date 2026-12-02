@@ -72,7 +72,11 @@ export function patchToRow(p: Partial<Lead>): Record<string, unknown> {
   if ('apptAt' in p) out.appt_at = iso(p.apptAt ?? null)
   if ('notInterested' in p) out.not_interested = p.notInterested
   if ('lastTouch' in p) out.last_touch = iso(p.lastTouch ?? null)
-  if (p.state === 'pool') out.alerted_at = null
+  if (p.state === 'pool') {
+    out.alerted_at = null
+    /* 进池子的那一刻：池子里的「等了多久」从这里算 */
+    if ('lastTouch' in p) out.pooled_at = iso(p.lastTouch ?? null)
+  }
   return out
 }
 
@@ -90,6 +94,11 @@ export async function sweepOffice(admin: Admin, officeId: string, now: number): 
     if (error) throw new Error(`sales_stand 失败：${error.message}`)
   }
 
+  /* 组长自己手上的线索不按「2 小时没报结果」收（sweepLead 的 leaderUid） */
+  const { data: office, error: oErr } = await admin.from('offices').select('owner_uid').eq('id', officeId).maybeSingle()
+  if (oErr) throw new Error(`读办公室失败：${oErr.message}`)
+  const leaderUid = ((office as { owner_uid?: string } | null)?.owner_uid ?? null) as string | null
+
   /* 线索：只有 held 的会过期 */
   const { data: held, error: lErr } = await admin
     .from('sales_leads')
@@ -100,7 +109,7 @@ export async function sweepOffice(admin: Admin, officeId: string, now: number): 
   if (lErr) throw new Error(`读线索失败：${lErr.message}`)
   for (const r of (held ?? []) as LeadRow[]) {
     const old = rowToLead(r)
-    const hit = sweepLead(old, now)
+    const hit = sweepLead(old, now, { leaderUid })
     if (!hit) continue
     let q = admin
       .from('sales_leads')

@@ -15,7 +15,7 @@
  *          → { alerts: { leadId, project, waitedMin }[] }
  *          收过期的座位和线索（sweepOffice）、存办公室场景和名字、给持有人推送提醒、
  *          列出在池里等了 ≥ 30 分钟还没提醒过的线索（并记下已提醒）、
- *          清掉 90 天没动过的线索的名字和号码。
+ *          清掉 90 天没动过的线索的名字、号码、号码哈希和事件备注。
  *   export → { leads, events, attendance }   名字号码是明文（给组长自己的表格），
  *          被清掉的线索名字号码是空的；出勤是最近 90 天（马来西亚日期）每人每天一行
  *   legacy { full: boolean } → { ok }   设 offices.legacy_full
@@ -41,7 +41,7 @@ import { CORS, describe, getAdmin, json, officeOf, type Admin } from '../_shared
 import { dueReminder, mytDate, normalizePhone, PURGE_MS, UNCLAIMED_ALERT_MS } from '../_shared/sales.ts'
 import { phoneHash, seal } from '../_shared/seal.ts'
 import { ms, rowToLead, sweepOffice, type LeadRow } from '../_shared/salesSweep.ts'
-import { check, Fail, fail, iso, membersOf, nameMap, open } from '../_shared/salesDb.ts'
+import { check, Fail, fail, iso, membersOf, nameMap, open, readAll } from '../_shared/salesDb.ts'
 
 webpush.setVapidDetails(
   'mailto:rally@example.com',
@@ -63,19 +63,6 @@ const AGENT_STATES = ['working', 'idle', 'done', 'error']
 
 type Ctx = { admin: Admin; officeId: string; ownerUid: string; key: string; now: number; body: Record<string, unknown> }
 type Row = Record<string, unknown>
-
-/** 一页一页读完（PostgREST 一次最多回 1000 行，多的会悄悄截掉） */
-async function readAll<T>(
-  page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>,
-  what: string,
-): Promise<T[]> {
-  const out: T[] = []
-  for (let from = 0; ; from += 1000) {
-    const rows = (check(await page(from, from + 999), what) ?? []) as T[]
-    out.push(...rows)
-    if (rows.length < 1000) return out
-  }
-}
 
 /* ------------------------------------------------------------------ *
  * push
@@ -162,6 +149,7 @@ async function pushLeads(c: Ctx) {
       phone_enc: await seal(g.norm, c.key),
       project: g.project,
       received_at: iso(g.at),
+      pooled_at: iso(c.now),
       state: 'pool',
       holder: null,
       assigned: false,
@@ -325,7 +313,9 @@ async function tick(c: Ctx) {
   await sweepOffice(c.admin, c.officeId, c.now)
 
   /*
-   * 90 天没动过的：名字和号码清掉（只留号码的哈希用来认重复）。
+   * 90 天没动过的：名字和号码清掉，号码的哈希也清成 null —— 同一个人以后再填表
+   * 就是一条新线索（唯一键允许很多个 null），不会被当成「认得」丢掉。
+   * 这条线索的事件备注（OTHERS 写的那句）也一起清掉。
    * 更新自己再带一遍 last_touch / purged 做条件：读和写之间有人刚动过这条线索，
    * 就改不到它（清掉的东西找不回来）。池里的没号码没法打，顺手进垃圾桶；被持有的保持原状态。
    */
@@ -339,23 +329,39 @@ async function tick(c: Ctx) {
       .lt('last_touch', cutoff),
     '读过期线索失败',
   ) ?? []) as { id: string; state: string }[]
-  const wipe = { name_enc: null, phone_enc: null, purged: true }
+  const wipe = { name_enc: null, phone_enc: null, phone_hash: null, purged: true }
+  const purged: string[] = []
   for (const part of chunks(stale.filter((s) => s.state === 'pool').map((s) => s.id))) {
-    check(
+    const rows = (check(
       await c.admin
         .from('sales_leads')
         .update({ ...wipe, state: 'bin' })
         .in('id', part)
         .eq('state', 'pool')
         .eq('purged', false)
-        .lt('last_touch', cutoff),
+        .lt('last_touch', cutoff)
+        .select('id'),
       '清个人资料失败',
-    )
+    ) ?? []) as { id: string }[]
+    purged.push(...rows.map((r) => r.id))
   }
   for (const part of chunks(stale.filter((s) => s.state !== 'pool').map((s) => s.id))) {
-    check(
-      await c.admin.from('sales_leads').update(wipe).in('id', part).eq('purged', false).lt('last_touch', cutoff),
+    const rows = (check(
+      await c.admin
+        .from('sales_leads')
+        .update(wipe)
+        .in('id', part)
+        .eq('purged', false)
+        .lt('last_touch', cutoff)
+        .select('id'),
       '清个人资料失败',
+    ) ?? []) as { id: string }[]
+    purged.push(...rows.map((r) => r.id))
+  }
+  for (const part of chunks(purged)) {
+    check(
+      await c.admin.from('sales_events').update({ note: null }).eq('office_id', c.officeId).in('lead_id', part),
+      '清备注失败',
     )
   }
 

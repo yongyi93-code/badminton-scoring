@@ -42,22 +42,41 @@ export async function open(s: unknown, key: string): Promise<string | null> {
   }
 }
 
-export type OfficeRow = { id: string; owner_uid: string; name: string | null; scene_state: unknown }
+export type OfficeRow = {
+  id: string
+  owner_uid: string
+  name: string | null
+  scene_state: unknown
+  legacy_full?: boolean | null
+}
 export type MemberRow = { office_id: string; uid: string; display_name: string; removed_at: string | null }
 export type SeatRow = { office_id: string; seat: number; uid: string; last_seen: string; last_active: string }
 
 export async function officeById(admin: Admin, id: string): Promise<OfficeRow | null> {
   return check(
-    await admin.from('offices').select('id, owner_uid, name, scene_state').eq('id', id).maybeSingle(),
+    await admin.from('offices').select('id, owner_uid, name, scene_state, legacy_full').eq('id', id).maybeSingle(),
     '读办公室失败',
   ) as OfficeRow | null
 }
 
 export async function ownedOffice(admin: Admin, uid: string): Promise<OfficeRow | null> {
   return check(
-    await admin.from('offices').select('id, owner_uid, name, scene_state').eq('owner_uid', uid).maybeSingle(),
+    await admin.from('offices').select('id, owner_uid, name, scene_state, legacy_full').eq('owner_uid', uid).maybeSingle(),
     '读办公室失败',
   ) as OfficeRow | null
+}
+
+/** 一页一页读完（PostgREST 一次最多回 1000 行，多的会悄悄截掉）。page 要带固定的 order */
+export async function readAll<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>,
+  what: string,
+): Promise<T[]> {
+  const out: T[] = []
+  for (let from = 0; ; from += 1000) {
+    const rows = (check(await page(from, from + 999), what) ?? []) as T[]
+    out.push(...rows)
+    if (rows.length < 1000) return out
+  }
 }
 
 export async function membersOf(admin: Admin, officeId: string): Promise<MemberRow[]> {

@@ -154,7 +154,8 @@ describe('join and leave', () => {
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 2 })
     expect((await bob({ action: 'claim', leadId: id })).body).toEqual({ ok: true })
 
-    expect((await leader({ action: 'remove', uid: BOB })).body).toEqual({ ok: true })
+    const rm = await leader({ action: 'remove', uid: BOB })
+    expect(rm.body).toEqual({ ok: true, code: expect.stringMatching(/^[A-HJ-NP-Z2-9]{8}$/) })
     const r = await room(bob)
     expect(r.status).toBe(403)
     expect(r.body).toEqual({ error: 'not-member' })
@@ -163,6 +164,12 @@ describe('join and leave', () => {
     expect(fake.db.sales_seats).toHaveLength(0)
     expect(fake.db.sales_attendance[0].reason).toBe('removed')
     expect((await bob({ action: 'offices' })).body).toEqual({ offices: [] })
+
+    /* 移出顺手换了 code：旧码进不来，新码可以 */
+    const old = await leader({ action: 'code' })
+    expect(old.status).toBe(200)
+    await leader({ action: 'remove', uid: BOB })
+    expect((await bob({ action: 'join', code: old.body!.code, displayName: 'Bob' })).status).toBe(404)
 
     /* 重新加入：removed_at 清掉 */
     await joinA(bob, 'Bob again')
@@ -264,6 +271,10 @@ describe('names and phones', () => {
     ])
     expect(fake.db.sales_phone_views).toHaveLength(1)
     expect(fake.db.sales_phone_views[0]).toMatchObject({ office_id: OFFICE_A, lead_id: id, uid: BOB })
+    /* 每 10 秒轮询一次：同一小时里不再记 */
+    await room(bob)
+    expect(fake.db.sales_phone_views).toHaveLength(1)
+    fake.db.sales_phone_views[0].at = new Date(Date.now() - 61 * MIN).toISOString()
     await room(bob)
     expect(fake.db.sales_phone_views).toHaveLength(2)
 
@@ -430,7 +441,7 @@ describe('results', () => {
     await claim(mine)
     await carol({ action: 'claim', leadId: hers })
     const r = await room(bob)
-    expect(Object.keys(r.body!).sort()).toEqual(['mine', 'mySeat', 'pool', 'reminders', 'scene', 'seats'])
+    expect(Object.keys(r.body!).sort()).toEqual(['legacyFull', 'mine', 'mySeat', 'pool', 'reminders', 'scene', 'seats'])
     const text = JSON.stringify(r.body)
     expect(text).not.toContain(hers)
     expect(text).not.toContain('Buyer 2')
@@ -525,6 +536,129 @@ describe('sweep races', () => {
     await leader({ action: 'leader', officeId: OFFICE_A })
     expect(lead(id)).toMatchObject({ state: 'pool', holder: null })
     expect(events('expired_followup')).toHaveLength(1)
+  })
+})
+
+
+describe('final fix wave', () => {
+  it('an unseated holder can record a result and release; a non-holder cannot; no phone while unseated', async () => {
+    await joinA(bob, 'Bob')
+    await joinA(carol, 'Carol')
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    const a = await addLead()
+    const b = await addLead()
+    await bob({ action: 'claim', leadId: a })
+    await bob({ action: 'claim', leadId: b })
+    await bob({ action: 'stand' })
+
+    const r = await room(bob)
+    expect(r.body!.mySeat).toBeNull()
+    expect((r.body!.mine as Row[]).map((m) => m.id).sort()).toEqual([a, b].sort())
+    expect(JSON.stringify(r.body)).not.toContain('0123000001')
+    expect(JSON.stringify(r.body)).not.toContain('Buyer 1')
+
+    expect((await bob({ action: 'result', leadId: a, result: 'npu' })).body).toEqual({ ok: true })
+    expect(lead(a)).toMatchObject({ result: 'npu', holder: BOB })
+    const no = await carol({ action: 'result', leadId: b, result: 'npu' })
+    expect(no.status).toBe(403)
+    expect(no.body).toEqual({ error: 'not-holder' })
+    expect((await bob({ action: 'release', leadId: b })).body).toEqual({ ok: true })
+    expect(lead(b).state).toBe('pool')
+  })
+
+  it('the leader can record on a lead assigned to himself without a seat', async () => {
+    const id = await addLead()
+    expect((await leader({ action: 'assign', leadId: id, uid: LEADER })).body).toEqual({ ok: true })
+    expect((await leader({ action: 'result', leadId: id, result: 'others', note: 'Call next week' })).body).toEqual({ ok: true })
+    expect(lead(id)).toMatchObject({ result: 'others', holder: LEADER })
+  })
+
+  it('the leader’s own leads are not expired by the 2-h claim timer; NPU still is', async () => {
+    await joinA(bob, 'Bob')
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    const mine = await addLead()
+    const npu = await addLead()
+    const agents = await addLead()
+    await leader({ action: 'assign', leadId: mine, uid: LEADER })
+    await leader({ action: 'assign', leadId: npu, uid: LEADER })
+    await leader({ action: 'assign', leadId: agents, uid: BOB })
+    await leader({ action: 'result', leadId: npu, result: 'npu' })
+    tick(3 * 3600_000)
+    await leader({ action: 'leader', officeId: OFFICE_A })
+    expect(lead(mine)).toMatchObject({ state: 'held', holder: LEADER })
+    expect(lead(npu)).toMatchObject({ state: 'pool', holder: null })
+    expect(lead(agents)).toMatchObject({ state: 'pool', holder: null })
+  })
+
+  it('pool age counts from the last time the lead entered the pool', async () => {
+    await joinA(bob, 'Bob')
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    const id = await addLead()
+    lead(id).received_at = new Date(Date.now() - 3 * 86400_000).toISOString()
+    await bob({ action: 'claim', leadId: id })
+    tick(MIN)
+    await room(bob)
+    await bob({ action: 'release', leadId: id })
+    tick(MIN)
+    const r = await room(bob)
+    expect(r.body!.pool).toEqual([{ id, project: 'Sky Villa', ageMin: 1 }])
+  })
+
+  it('room and leader return legacyFull; leader counts today’s takes and results per seated agent', async () => {
+    expect((await room(leader)).body!.legacyFull).toBe(false)
+    fake.db.offices[0].legacy_full = true
+    expect((await room(leader)).body!.legacyFull).toBe(true)
+
+    await joinA(bob, 'Bob')
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    const ids = [await addLead(), await addLead(), await addLead()]
+    await bob({ action: 'claim', leadId: ids[0] })
+    await bob({ action: 'claim', leadId: ids[1] })
+    await leader({ action: 'assign', leadId: ids[2], uid: BOB })
+    await bob({ action: 'result', leadId: ids[0], result: 'npu' })
+    /* 昨天的不算 */
+    fake.db.sales_events.push({ office_id: OFFICE_A, lead_id: ids[0], uid: BOB, kind: 'result', at: new Date(T0 - 86400_000).toISOString() })
+
+    const r = await leader({ action: 'leader', officeId: OFFICE_A })
+    expect(r.body!.counts).toEqual({ [BOB]: { took: 3, logged: 1 } })
+    expect(r.body!.legacyFull).toBe(true)
+    expect(r.body!.scene).toEqual({ busy: true })
+  })
+
+  it('leader view reads past 1000 rows and only shows the newest bin leads', async () => {
+    fake.maxRows = 1000
+    const sealed = await seal('Someone', KEY)
+    const phone = await seal('0120000000', KEY)
+    for (let i = 0; i < 1100; i++) {
+      leads().push({
+        id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        office_id: OFFICE_A,
+        phone_hash: `h${i}`,
+        name_enc: sealed,
+        phone_enc: phone,
+        project: 'P',
+        received_at: new Date(T0 - i * MIN).toISOString(),
+        state: i < 300 ? 'bin' : 'pool',
+        holder: null,
+        assigned: false,
+        result: null,
+        claimed_at: null,
+        result_at: null,
+        follow_on: null,
+        appt_at: null,
+        not_interested: i < 300 ? 2 : 0,
+        last_touch: new Date(T0 - i * MIN).toISOString(),
+        purged: false,
+      })
+    }
+    const r = await leader({ action: 'leader', officeId: OFFICE_A })
+    const out = r.body!.leads as Row[]
+    expect(out.filter((l) => l.state === 'pool')).toHaveLength(800)
+    const bin = out.filter((l) => l.state === 'bin')
+    expect(bin).toHaveLength(200)
+    /* 最近动过的 200 条：i = 0..199 */
+    expect(bin.some((l) => l.id === '00000000-0000-4000-8000-000000000250')).toBe(false)
+    expect(bin.some((l) => l.id === '00000000-0000-4000-8000-000000000199')).toBe(true)
   })
 })
 

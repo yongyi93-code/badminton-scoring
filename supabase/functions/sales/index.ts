@@ -11,19 +11,24 @@
  * Agent：
  *   offices                          → { offices: { id, name, role }[] }   自己当组长的排第一
  *   join    { code, displayName }    → { officeId }   404 bad-code / 400 need-name
- *   room    { officeId, active }     → { seats, mySeat, pool, mine, reminders, scene }
+ *   room    { officeId, active }     → { seats, mySeat, pool, mine, reminders, scene, legacyFull }
  *                                      先收过期的座位和线索；坐着才看得到池子和名字号码，
- *                                      每露出一个号码记一行 sales_phone_views
+ *                                      露出号码记 sales_phone_views（同一人同一条每小时最多一行）。
+ *                                      没坐着也看得到自己手上的线索（只有项目和结果，没名字号码）
  *   sit     { officeId, seat }       → { ok }   409 taken；组长 403 leader-no-seat
  *   stand                            → { ok }
  *   claim   { leadId }               → { ok }   403 not-seated / leader-no-seat / 409 taken / full
  *   result  { leadId, result, note?, followOn?, apptAt? } → { ok }   400 规则的错
- *   release { leadId }               → { ok }   持有人或组长
+ *                                      持有人才能报（没坐着也行：站起来之后还能把手上的报完）
+ *   release { leadId }               → { ok }   持有人（坐不坐都行）或组长
  *
  * 组长（offices.owner_uid 是自己，不然 403 not-leader）：
- *   leader  { officeId }  → { leads, seats, members, views, code: null }
+ *   leader  { officeId }  → { leads, seats, members, views, counts, scene, legacyFull, code: null }
+ *           leads：池里和手上的全部 + 垃圾桶里最近的 BIN_SHOWN 条（一页一页读完，不止 1000 行）
+ *           counts：{ [uid]: { took, logged } } 坐着的人今天（马来西亚日期）拿了几个、记了几个
  *   assign  { leadId, uid }   restore { leadId }   add { name, phone, project }
- *   code    → { code }（只回这一次，库里只存哈希）   remove { uid }
+ *   code    → { code }（只回这一次，库里只存哈希）
+ *   remove  { uid } → { ok, code }   顺手换加入码（新码只回这一次），被移出的人旧码进不来
  *
  * 不是成员（或被移出）的人碰办公室：403 not-member。
  * 名字和号码在库里是密文（_shared/seal.ts），钥匙是 SALES_KEY；
@@ -40,6 +45,7 @@ import {
   applyResult,
   dueReminder,
   MAX_HELD,
+  mytDate,
   normalizePhone,
   releasePatch,
   type Result,
@@ -61,6 +67,7 @@ import {
   type OfficeRow,
   open,
   ownedOffice,
+  readAll,
   requireMember,
   roleIn,
   seatList,
@@ -80,6 +87,11 @@ const MAX_NAME = 40
 const MAX_TEXT = 100
 /** 加入码：8 位，大写字母和数字，没有 0 O 1 I */
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+/** 同一个人看同一条号码，每小时最多记一行（room 每 10 秒轮询一次） */
+const VIEW_EVERY_MS = 3600_000
+/** 组长那一屏：垃圾桶里只带最近这么多条 */
+const BIN_SHOWN = 200
+const MYT = 8 * 3600_000
 
 function officeIdOf(body: Record<string, unknown>): string {
   const v = body.officeId
@@ -217,14 +229,15 @@ async function room(c: Ctx) {
     const rows = (check(
       await c.admin
         .from('sales_leads')
-        .select('id, project, received_at')
+        .select('id, project, received_at, pooled_at')
         .eq('office_id', officeId)
         .eq('state', 'pool')
         .eq('purged', false),
       '读池子失败',
-    ) ?? []) as { id: string; project: string; received_at: string }[]
+    ) ?? []) as { id: string; project: string; received_at: string; pooled_at?: string | null }[]
+    /* 等了多久：从最近一次进池子算（放回池的不会一回来就显示等了好几天） */
     pool = rows
-      .map((r) => ({ r, t: ms(r.received_at) ?? c.now }))
+      .map((r) => ({ r, t: ms(r.pooled_at) ?? ms(r.received_at) ?? c.now }))
       .sort((a, b) => a.t - b.t)
       .map(({ r, t }) => ({ id: r.id, project: r.project ?? '', ageMin: Math.max(0, Math.floor((c.now - t) / 60_000)) }))
   }
@@ -265,7 +278,23 @@ async function room(c: Ctx) {
     if (due === 'followup') reminders.push({ leadId: r.id, kind: 'followup', at: l.followOn as string })
     if (due === 'appt') reminders.push({ leadId: r.id, kind: 'appt', at: l.apptAt as number })
   }
-  if (views.length > 0) check(await c.admin.from('sales_phone_views').insert(views), '记看号码失败')
+  if (views.length > 0) {
+    /* 这一小时里已经记过的不再记：轮询每 10 秒一次，不然一个人一天能记几千行 */
+    const recent = new Set(
+      ((check(
+        await c.admin
+          .from('sales_phone_views')
+          .select('lead_id')
+          .eq('office_id', officeId)
+          .eq('uid', c.uid)
+          .in('lead_id', views.map((v) => v.lead_id as string))
+          .gte('at', iso(c.now - VIEW_EVERY_MS)),
+        '读看号码记录失败',
+      ) ?? []) as { lead_id: string }[]).map((v) => v.lead_id),
+    )
+    const fresh = views.filter((v) => !recent.has(v.lead_id as string))
+    if (fresh.length > 0) check(await c.admin.from('sales_phone_views').insert(fresh), '记看号码失败')
+  }
 
   return {
     seats: seatList(seats, names).map((s) => ({ seat: s.seat, name: s.name, me: s.uid === c.uid })),
@@ -274,6 +303,7 @@ async function room(c: Ctx) {
     mine,
     reminders,
     scene: (office?.scene_state ?? null) as object | null,
+    legacyFull: office?.legacy_full === true,
   }
 }
 
@@ -340,8 +370,7 @@ async function result(c: Ctx) {
 
   const lead = await leadById(c.admin, leadId)
   if (!lead) fail(404, 'no-lead')
-  const seat = await seatOf(c.admin, c.uid)
-  if (!seat || seat.office_id !== lead!.office_id) fail(403, 'not-seated')
+  /* 持有人没坐着也能报（老板定的）：站起来、或者组长自己分配给自己的 */
   await requireMember(c.admin, lead!.office_id, c.uid)
   if (lead!.state !== 'held' || lead!.holder !== c.uid) fail(403, 'not-holder')
 
@@ -380,6 +409,34 @@ async function release(c: Ctx) {
  * 组长
  * ------------------------------------------------------------------ */
 
+/** 今天（马来西亚日期）每个人拿了几个（claim + assign）、记了几个（result） */
+async function todayCounts(c: Ctx, officeId: string, uids: string[]) {
+  const out: Record<string, { took: number; logged: number }> = {}
+  for (const u of uids) out[u] = { took: 0, logged: 0 }
+  if (uids.length === 0) return out
+  const start = Date.parse(`${mytDate(c.now)}T00:00:00Z`) - MYT
+  const rows = await readAll<{ uid: string; kind: string }>(
+    (a, b) =>
+      c.admin
+        .from('sales_events')
+        .select('id, uid, kind')
+        .eq('office_id', officeId)
+        .in('uid', uids)
+        .in('kind', ['claim', 'assign', 'result'])
+        .gte('at', iso(start))
+        .order('id')
+        .range(a, b),
+    '读事件失败',
+  )
+  for (const e of rows) {
+    const n = out[e.uid]
+    if (!n) continue
+    if (e.kind === 'result') n.logged += 1
+    else n.took += 1
+  }
+  return out
+}
+
 async function leaderView(c: Ctx) {
   const office = await requireLeader(c)
   if (officeIdOf(c.body) !== office.id) fail(403, 'not-leader')
@@ -387,12 +444,21 @@ async function leaderView(c: Ctx) {
 
   const members = await membersOf(c.admin, office.id)
   const names = nameMap(members)
-  const rows = (check(
-    await c.admin.from('sales_leads').select('*').eq('office_id', office.id).eq('purged', false),
+  /* 一页一页读完：PostgREST 一次最多回 1000 行，多的会悄悄截掉 */
+  const all = await readAll<LeadRow>(
+    (a, b) =>
+      c.admin.from('sales_leads').select('*').eq('office_id', office.id).eq('purged', false).order('id').range(a, b),
     '读线索失败',
-  ) ?? []) as LeadRow[]
-  rows.sort((a, b) => (ms(b.received_at) ?? 0) - (ms(a.received_at) ?? 0))
+  )
+  const newest = (a: LeadRow, b: LeadRow) => (ms(b.received_at) ?? 0) - (ms(a.received_at) ?? 0)
+  /* 池里和手上的全部；垃圾桶只带最近的 BIN_SHOWN 条（按最后一次动它） */
+  const bin = all
+    .filter((r) => r.state === 'bin')
+    .sort((a, b) => (ms(b.last_touch) ?? 0) - (ms(a.last_touch) ?? 0))
+    .slice(0, BIN_SHOWN)
+  const rows = [...all.filter((r) => r.state !== 'bin'), ...bin].sort(newest)
 
+  /* 只解开真的要回给组长的这些 */
   const leads = []
   for (const r of rows) {
     const l = rowToLead(r)
@@ -408,6 +474,7 @@ async function leaderView(c: Ctx) {
       holderName: l.holder ? (names.get(l.holder) ?? '') : null,
       assigned: l.assigned,
       receivedAt: ms(r.received_at),
+      pooledAt: ms(r.pooled_at) ?? ms(r.received_at),
       claimedAt: l.claimedAt,
       resultAt: l.resultAt,
       followOn: l.followOn,
@@ -427,11 +494,15 @@ async function leaderView(c: Ctx) {
     '读看号码记录失败',
   ) ?? []) as { lead_id: string; uid: string; at: string }[]
 
+  const seats = seatList(await seatsIn(c.admin, office.id), names)
   return {
     leads,
-    seats: seatList(await seatsIn(c.admin, office.id), names),
+    seats,
     members: members.map((m) => ({ uid: m.uid, name: m.display_name, removed: !!m.removed_at })),
     views: viewRows.map((v) => ({ leadId: v.lead_id, name: names.get(v.uid) ?? '', at: ms(v.at) })),
+    counts: await todayCounts(c, office.id, seats.flatMap((s) => (s.uid ? [s.uid] : []))),
+    scene: (office.scene_state ?? null) as object | null,
+    legacyFull: office.legacy_full === true,
     code: null,
   }
 }
@@ -516,6 +587,7 @@ async function add(c: Ctx) {
     phone_enc: await seal(norm, c.key),
     project: typeof project === 'string' ? project.trim() : '',
     received_at: iso(c.now),
+    pooled_at: iso(c.now),
     state: 'pool',
     holder: null,
     assigned: false,
@@ -537,13 +609,18 @@ async function add(c: Ctx) {
 
 async function rotateCode(c: Ctx) {
   const office = await requireLeader(c)
+  return { code: await newOfficeCode(c, office) }
+}
+
+/** 换一个新的加入码（库里只存哈希），旧码马上作废 */
+async function newOfficeCode(c: Ctx, office: OfficeRow): Promise<string> {
   const code = newCode()
   const { error } = await c.admin
     .from('office_join_codes')
     .upsert({ office_id: office.id, code_hash: await hashKey(code), created_at: iso(c.now) }, { onConflict: 'office_id' })
   if (error) throw new Error(`存加入码失败：${error.message}`)
   console.log('换加入码:', office.id)
-  return { code }
+  return code
 }
 
 async function remove(c: Ctx) {
@@ -580,7 +657,8 @@ async function remove(c: Ctx) {
     }
   }
   console.log('移出成员:', office.id, target, held.length, '条线索放回池')
-  return { ok: true }
+  /* 被移出的人手上还有旧码：顺手换掉，新码只回这一次 */
+  return { ok: true, code: await newOfficeCode(c, office) }
 }
 
 /* ------------------------------------------------------------------ */

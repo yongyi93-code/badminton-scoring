@@ -62,6 +62,10 @@ describe('036-sales.sql', () => {
     expect(tableSql('sales_seats')).toMatch(/primary key \(office_id, seat\)/)
     expect(tableSql('sales_leads')).toMatch(/unique \(office_id, phone_hash\)/)
     expect(tableSql('sales_leads')).toMatch(/unique \(office_id, source_key\)/)
+    /* 清资料时号码哈希清成 null：同一个人以后再来是新线索 */
+    expect(tableSql('sales_leads')).toMatch(/phone_hash text,/)
+    expect(tableSql('sales_leads')).not.toMatch(/phone_hash text not null/)
+    expect(tableSql('sales_leads')).toMatch(/pooled_at timestamptz,/)
     expect(tableSql('office_join_codes')).toMatch(/code_hash text not null unique/)
     expect(statements.join('\n')).toMatch(/index if not exists \w+ on public\.sales_leads \(office_id, state\)/)
   })

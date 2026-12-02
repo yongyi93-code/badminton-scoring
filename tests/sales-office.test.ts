@@ -217,6 +217,27 @@ describe('tick: purge', () => {
   })
 })
 
+
+describe('tick: purge lets the customer come back', () => {
+  it('purge clears the phone hash and the lead’s event notes; the same phone pushed later is a new pool lead', async () => {
+    await push([mk(1)])
+    const old = leads()[0]
+    old.last_touch = iso(T0 - 91 * DAY)
+    fake.db.sales_events.push({ office_id: OFFICE, lead_id: old.id, uid: BOB, kind: 'result', result: 'others', note: 'Private note', at: iso(T0 - 91 * DAY) })
+    fake.db.sales_events.push({ office_id: OFFICE, lead_id: 'other', uid: BOB, kind: 'result', result: 'others', note: 'Keep me', at: iso(T0) })
+    await tick()
+    expect(old).toMatchObject({ purged: true, phone_hash: null, phone_enc: null, name_enc: null })
+    expect(fake.db.sales_events.find((e) => e.lead_id === old.id)!.note).toBeNull()
+    expect(fake.db.sales_events.find((e) => e.lead_id === 'other')!.note).toBe('Keep me')
+
+    const r = await push([mk(1, { key: 'k1-again', at: iso(T0 + DAY) })])
+    expect(r.body).toEqual({ added: 1, known: 0, bad: 0 })
+    const fresh = leads().find((l) => l.source_key === 'k1-again')!
+    expect(fresh).toMatchObject({ state: 'pool', purged: false, pooled_at: iso(T0) })
+    expect(fresh.phone_hash).toEqual(expect.any(String))
+  })
+})
+
 describe('tick: alert clock', () => {
   it('backfilled history is not alerted until 30 min after it was pushed', async () => {
     await push([mk(1, { at: iso(T0 - 2 * DAY) })])

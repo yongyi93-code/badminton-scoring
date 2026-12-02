@@ -71,13 +71,20 @@ export function releasePatch(): Partial<Lead> {
   }
 }
 
-/** 这条线索现在该不该放回池。该 → 要写的 patch + 事件名；不该 → null */
+/**
+ * 这条线索现在该不该放回池。该 → 要写的 patch + 事件名；不该 → null
+ *
+ * leaderUid：办公室组长。组长自己手上的线索不受「2 小时没报结果」限制
+ * （老板定的）；报了 NPU / FOLLOWUP 之后的计时照常。
+ */
 export function sweepLead(
   l: Lead,
   now: number,
+  opts: { leaderUid?: string | null } = {},
 ): { patch: Partial<Lead>; event: 'expired_claim' | 'expired_npu' | 'expired_followup' } | null {
   if (l.state !== 'held') return null
   if (l.result === null) {
+    if (opts.leaderUid && l.holder === opts.leaderUid) return null
     if (l.claimedAt !== null && now - l.claimedAt >= CLAIM_MS) {
       return { patch: releasePatch(), event: 'expired_claim' }
     }

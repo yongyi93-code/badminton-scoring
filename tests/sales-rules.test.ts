@@ -71,6 +71,13 @@ describe('sweepLead', () => {
     expect(r?.event).toBe('expired_followup')
     expect(r?.patch.state).toBe('pool')
   })
+  it('组长自己手上的不按 2 小时收；报了 NPU 照常', () => {
+    const l = held()
+    const leaderUid = l.holder
+    expect(sweepLead(l, T0 + CLAIM_MS * 5, { leaderUid })).toBeNull()
+    expect(sweepLead(l, T0 + CLAIM_MS, { leaderUid: 'someone-else' })?.event).toBe('expired_claim')
+    expect(sweepLead(held({ result: 'npu', resultAt: T0 }), T0 + NPU_MS, { leaderUid })?.event).toBe('expired_npu')
+  })
   it('APPT / OTHERS 不过期，bin / pool 不动', () => {
     const day30 = 30 * 86400_000
     expect(sweepLead(held({ result: 'appt', resultAt: T0, apptAt: T0 + 1 }), T0 + day30)).toBeNull()

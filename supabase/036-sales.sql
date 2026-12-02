@@ -86,11 +86,15 @@ create table if not exists public.sales_leads (
   office_id text not null references public.offices (id) on delete cascade,
   source text check (source in ('sheet', 'manual')),
   source_key text,
-  phone_hash text not null,
+  -- 号码的哈希（认重复用）。90 天清资料时连它一起清成 null：唯一键允许很多个
+  -- null，同一个人以后再填表就是一条新线索，不会被当成「已经认得」悄悄丢掉
+  phone_hash text,
   name_enc text,
   phone_enc text,
   project text not null default '',
   received_at timestamptz not null,
+  -- 最近一次进池子的时间（插入时、每次放回池时写）：池子里显示「等了多久」从这里算
+  pooled_at timestamptz,
   state text not null default 'pool' check (state in ('pool', 'held', 'bin')),
   holder uuid,
   assigned boolean not null default false,
