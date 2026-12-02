@@ -86,6 +86,8 @@ export type Route =
    * 公开赛，来的人多半不在这个球群里、连 App 都没装。所以它不挂在球局
    * 那条路径下面，也不认球群。
    */
+  /** 月度回顾卡 */
+  | { name: 'recap'; playerId: string }
   | { name: 'tournaments' }
   /* 带 tournamentId = 回去改这一场的名单；不带 = 开一场新的 */
   | { name: 'tournamentSetup'; tournamentId?: string }

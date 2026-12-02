@@ -13,6 +13,7 @@ import { GlobalRanking } from '@/screens/GlobalRanking'
 import { Leaderboard } from '@/screens/Leaderboard'
 import { SessionSummary } from '@/screens/SessionSummary'
 import { PlayerProfile } from '@/screens/PlayerProfile'
+import { Recap } from '@/screens/Recap'
 import { Person } from '@/screens/Person'
 import { Moments } from '@/screens/Moments'
 import { Avatar } from '@/screens/Avatar'
@@ -185,6 +186,8 @@ function screenFor(route: ReturnType<typeof useRoute>) {
       return <Admins />
     case 'roster':
       return <Roster />
+    case 'recap':
+      return <Recap playerId={route.playerId} />
     case 'tournaments':
       return <Tournaments />
     case 'tournamentSetup':

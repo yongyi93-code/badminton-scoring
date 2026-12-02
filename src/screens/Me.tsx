@@ -1133,6 +1133,13 @@ export function Me() {
                 )}
                 onClick={() => push({ name: 'profile', playerId: me.id })}
               />
+              <MenuRow
+                icon={<IconChart />}
+                tile="violet"
+                title={t('月度回顾', 'Monthly recap')}
+                hint={t('这个月打得怎么样，一张卡发到群里', 'Your month in one card, ready to share')}
+                onClick={() => push({ name: 'recap', playerId: me.id })}
+              />
             </div>
 
             {recent.length > 0 && (
