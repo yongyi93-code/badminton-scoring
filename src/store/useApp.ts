@@ -14,6 +14,7 @@ import {
   type Progress,
 } from '@/lib/avatar'
 import { stateOf } from '@/lib/region'
+import { playedTogether, replaceId } from '@/lib/claimPlayer'
 import {
   DEFAULT_RULES,
   type EndCondition,
@@ -209,6 +210,13 @@ type AppState = {
    * 没有从别人那里认领过来这回事，也就没有松开这一说。
    */
   claimPlayer: (playerId: string, ownerId: string) => void
+  /**
+   * 把一个名字的全部战绩并进另一个名字，然后把前者收起来。
+   *
+   * 用在「已经建过自己、又认出了别人以前帮自己加的名字」的时候。
+   * 两个名字同场打过球就拒绝（返回 false）—— 那不可能是同一个人。
+   */
+  mergePlayerInto: (fromId: string, toId: string) => boolean
   /**
    * 换了设备之后，重新认出「我是谁」。
    *
@@ -428,6 +436,33 @@ export const useApp = create<AppState>()(
           ),
           meId: playerId,
         }))
+      },
+
+      mergePlayerInto(fromId, toId) {
+        const st = get()
+        if (fromId === toId) return false
+        const from = st.players.find((p) => p.id === fromId)
+        const to = st.players.find((p) => p.id === toId)
+        if (!from || !to || from.ownerId) return false
+        if (playedTogether(fromId, toId, st.matches) > 0) return false
+
+        const myAvatar = st.avatars.some((a) => a.playerId === toId)
+        set((s) => ({
+          sessions: replaceId(s.sessions, fromId, toId),
+          matches: replaceId(s.matches, fromId, toId),
+          announcements: replaceId(s.announcements, fromId, toId),
+          /*
+           * 角色：自己已经有一个就留自己的，旧名字那个不要了；
+           * 自己还没有的话，把旧名字那个接过来（他攒的装备也一起）。
+           */
+          avatars: myAvatar
+            ? s.avatars.filter((a) => a.playerId !== fromId)
+            : s.avatars.map((a) => (a.playerId === fromId ? { ...a, playerId: toId } : a)),
+          players: s.players.map((p) =>
+            p.id === fromId ? { ...p, archived: true, mergedInto: toId } : p,
+          ),
+        }))
+        return true
       },
 
       adoptMe(ownerId) {

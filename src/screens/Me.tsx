@@ -67,6 +67,8 @@ import {
 } from '@/lib/push'
 import { pullAll, pushAll, useSyncStatus } from '@/lib/sync'
 import { InstallSheet } from '@/components/InstallCard'
+import { ClaimList } from '@/components/ClaimList'
+import { claimable } from '@/lib/claimPlayer'
 import { ClubSheet } from '@/components/Club'
 import { FeedbackSheet } from '@/components/FeedbackSheet'
 import { DeleteAccountSheet } from '@/components/DeleteAccount'
@@ -685,6 +687,10 @@ export function Me() {
   const [feedbackErr, setFeedbackErr] = useState<string | null>(null)
 
   const [picking, setPicking] = useState(false)
+  /* 「别人帮你加过名字？」：建自己时展开那份名单；已有名字时是并战绩的弹层 */
+  const [claiming, setClaiming] = useState(false)
+  const [merging, setMerging] = useState(false)
+  const [mergedNote, setMergedNote] = useState<string | null>(null)
   const [installOpen, setInstallOpen] = useState(false)
   /** 已经装了就是 'installed'，那一行不用出现 */
   const installHow = useInstallHow() === 'installed' ? null : true
@@ -694,6 +700,7 @@ export function Me() {
   const claimPlayer = useApp((s) => s.claimPlayer)
   const updatePlayer = useApp((s) => s.updatePlayer)
   const setAvatarSex = useApp((s) => s.setAvatarSex)
+  const mergePlayerInto = useApp((s) => s.mergePlayerInto)
   const [authOpen, setAuthOpen] = useState(false)
   const [cloudOpen, setCloudOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -967,6 +974,19 @@ export function Me() {
                 {ARROW}
               </button>
             </div>
+
+            {/*
+              别人以前帮我加过名字（我还没账号那时候），现在把那些战绩并过来。
+              名单上一个可认领的都没有时不出现 —— 没有用处的入口只是噪音。
+            */}
+            {claimable(players, me.id).length > 0 && (
+              <button
+                onClick={() => setMerging(true)}
+                className="text-brand-600 -mt-2 text-left text-label font-semibold"
+              >
+                {t('别人以前帮你加过名字？把那些战绩并过来 →', 'Someone added you before you joined? Merge those games in →')}
+              </button>
+            )}
 
             {/*
               好友和私聊。放在战绩上面，因为它是唯一一处「别人在等我」——
@@ -1571,6 +1591,38 @@ export function Me() {
         onError={setFeedbackErr}
       />
       <Toast message={feedbackDone} onClose={() => setFeedbackDone(null)} />
+      <Toast message={mergedNote} onClose={() => setMergedNote(null)} />
+
+      {me && (
+        <Sheet
+          open={merging}
+          onClose={() => setMerging(false)}
+          title={t('把以前的名字并过来', 'Merge an earlier name')}
+        >
+          <div className="space-y-3">
+            <p className="text-ink-500 text-caption">
+              {t(
+                '你注册之前，球友可能帮你加过名字、记过分。挑出那个名字，它下面的比分、球局都会并到你现在的名字上。',
+                'Before you signed up, a friend may have added you and kept score. Pick that name and its matches and sessions move to your current name.',
+              )}
+            </p>
+            <ClaimList
+              meId={me.id}
+              onPick={(p) => {
+                if (!mergePlayerInto(p.id, me.id)) {
+                  return t(
+                    '并不了 —— 这个名字可能刚被人认领，或者你们同场打过。',
+                    'Could not merge — the name may have just been claimed, or you played in the same match.',
+                  )
+                }
+                setMerging(false)
+                setMergedNote(t(`「${p.name}」的战绩已经并进来了`, `“${p.name}”’s games are now yours`))
+                return null
+              }}
+            />
+          </div>
+        </Sheet>
+      )}
       <Toast message={feedbackErr} tone="error" onClose={() => setFeedbackErr(null)} />
 
       {/*
@@ -1597,6 +1649,41 @@ export function Me() {
                 'Use your own name — this is what everyone sees in rankings and line-ups. Once created it is yours; nobody else can take it.',
               )}
             </p>
+          )}
+          {/*
+            还没账号的时候，球友可能已经帮他加过名字、记过分了。
+            新建一个的话，那些分就留在一个没人要的名字下面，
+            排行榜上同一个人成了两个 —— 所以先问一句。
+          */}
+          {!me && claimable(players, null).length > 0 && (
+            <div className="border-line rounded-xl border p-3.5">
+              <button
+                onClick={() => setClaiming((v) => !v)}
+                className="text-brand-600 w-full text-left text-label font-semibold"
+              >
+                {claiming
+                  ? t('收起', 'Hide')
+                  : t('别人帮你加过名字？从名单里挑一个 →', 'Someone already added you? Pick your name →')}
+              </button>
+              {claiming && (
+                <div className="mt-3">
+                  <ClaimList
+                    meId={null}
+                    onPick={(p) => {
+                      if (uid) claimPlayer(p.id, uid)
+                      else setMeId(p.id)
+                      if (p.gender === 'M' || p.gender === 'F') {
+                        setAvatarSex(p.id, p.gender === 'F' ? 'f' : 'm')
+                      }
+                      setClaiming(false)
+                      setPicking(false)
+                      setMergedNote(t(`好了，你就是「${p.name}」`, `Done — you are “${p.name}”`))
+                      return null
+                    }}
+                  />
+                </div>
+              )}
+            </div>
           )}
           <Field label={t('你的名字', 'Your name')}>
             <input
