@@ -118,6 +118,25 @@ export function Discover() {
           </div>
         </Card>
 
+        {/* 月度颁奖：全群一张颁奖名单，发到群里 */}
+        <Card onClick={() => push({ name: 'awards' })}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate text-title">{t('🎖️ 月度颁奖典礼', '🎖️ Monthly awards')}</p>
+              <p className="text-ink-500 mt-0.5 text-label">
+                {t(
+                  '铁人奖、最进步、最佳组合、逆转王…… 这个月谁拿了什么奖',
+                  'Iron player, most improved, best duo, comeback king… who won what this month',
+                )}
+              </p>
+            </div>
+            <svg viewBox="0 0 24 24" className="text-ink-300 size-5 shrink-0" fill="none"
+              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+          </div>
+        </Card>
+
         <Card onClick={() => push({ name: 'ranking' })}>
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
