@@ -5,13 +5,15 @@
 1. **先合并钱包分支**（wallet）到 main —— 033 / 034 / 035 是它带来的，036 依赖 033 的 `offices` 表。
 2. **在 Supabase 后台 SQL Editor 依次跑**：`supabase/033-wallet.sql` → `034-catalog-rally.sql` → `035-catalog-office.sql`。
 3. **再跑** `supabase/036-sales.sql`（可以重复跑）。第一次先在测试项目跑一遍，再进正式项目。
-4. **部署三个函数**：
+4. **部署函数**：
    ```
    supabase functions deploy office-register
    supabase functions deploy sales
    supabase functions deploy sales-office --no-verify-jwt
+   supabase functions deploy office-earn --no-verify-jwt
+   supabase functions deploy office-wallet --no-verify-jwt
    ```
-   `sales-office` 由组长的办公室电脑调用，没有用户登录令牌，所以关掉网关的 JWT 检查，函数自己用 `x-office-key` 验身份。
+   `sales-office`、`office-earn`、`office-wallet` 都由组长的办公室电脑调用，只带 `x-office-key`，没有用户登录令牌，所以三个都要关掉网关的 JWT 检查，函数自己用 `x-office-key` 验身份。漏了 `--no-verify-jwt` 的话，网关直接回 401，请求进不到函数。
 5. **设 secrets**：
    ```
    supabase secrets set SALES_KEY=<至少 32 个随机字符>
