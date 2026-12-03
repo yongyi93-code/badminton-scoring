@@ -43,11 +43,21 @@ import { phoneHash, seal } from '../_shared/seal.ts'
 import { ms, rowToLead, sweepOffice, type LeadRow } from '../_shared/salesSweep.ts'
 import { check, Fail, fail, iso, membersOf, nameMap, open, readAll } from '../_shared/salesDb.ts'
 
-webpush.setVapidDetails(
-  'mailto:rally@example.com',
-  Deno.env.get('VAPID_PUBLIC_KEY') ?? '',
-  Deno.env.get('VAPID_PRIVATE_KEY') ?? '',
-)
+/*
+ * VAPID 等真的要推送时才设：在模块顶层设的话，钥匙没设或设错，
+ * setVapidDetails 一抛错整个函数就起不来（推线索、tick、导出、连 CORS 预检都 500）。
+ * 放在这里，抛错只会让这一轮的提醒不记、下一轮再试。
+ */
+let vapidReady = false
+function useVapid() {
+  if (vapidReady) return
+  webpush.setVapidDetails(
+    'mailto:rally@example.com',
+    Deno.env.get('VAPID_PUBLIC_KEY') ?? '',
+    Deno.env.get('VAPID_PRIVATE_KEY') ?? '',
+  )
+  vapidReady = true
+}
 
 const MAX_PUSH = 200
 const MAX_OFFICE_NAME = 60
@@ -213,6 +223,7 @@ async function pushToUser(
     .eq('user_id', uid)
   if (error) throw new Error(`读订阅失败：${error.message}`)
   const subs = (data ?? []) as Sub[]
+  if (subs.length > 0) useVapid()
   const results = await Promise.allSettled(
     subs.map(async (s) => {
       const payload = JSON.stringify({
