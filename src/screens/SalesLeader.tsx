@@ -5,7 +5,7 @@ import { useNav } from '@/store/useNav'
 import { useAuth } from '@/store/useAuth'
 import { Body, Button, Card, EmptyState, Field, Screen, Segmented, SectionTitle, Toast, TopBar, inputClass } from '@/components/ui'
 import {
-  ageText,
+  agoText,
   assignOptions,
   leaderSeats,
   resultLabel,
@@ -215,7 +215,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
   )
 }
 
-const ageAgo = (at: number) => `${ageText((Date.now() - at) / 60_000)}前`
+const ageAgo = (at: number) => agoText((Date.now() - at) / 60_000)
 
 function stateLine(l: LeaderLead, t: ReturnType<typeof useT>): string {
   if (l.state === 'pool') {

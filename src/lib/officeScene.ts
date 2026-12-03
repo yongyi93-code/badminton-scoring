@@ -27,13 +27,29 @@ export function humansOf(seats: SeatItem[], someone: string): { seat: number; na
   return seats.filter((s) => s.name !== null).map((s) => ({ seat: s.seat, name: s.name || someone, me: s.me }))
 }
 
-/** 这台机器画得了 WebGL 吗（画不了就用座位格子） */
+/** 显卡名字像是用 CPU 硬画的（没有显卡的云端电脑、虚拟机、远程桌面） */
+export function softwareRenderer(name: string): boolean {
+  return /swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/i.test(name)
+}
+
+/**
+ * 这台机器画得了 WebGL 吗（画不了就用座位格子）。
+ *
+ * 没有显卡、只能用 CPU 硬画的也算画不了：3D 办公室在那种机器上会把整页拖卡
+ * （测试时在一台 2 核、没显卡的云端电脑上，点按钮都要等）。
+ * failIfMajorPerformanceCaveat 让浏览器在要退回软件渲染时直接不给上下文；
+ * 有的浏览器不理这个旗子，所以再看一眼显卡的名字。
+ */
 export function webglOk(): boolean {
   try {
     const c = document.createElement('canvas')
-    const gl = c.getContext('webgl2') ?? c.getContext('webgl')
-    gl?.getExtension('WEBGL_lose_context')?.loseContext() // 只是问问，别占着一个上下文
-    return !!gl
+    const opts = { failIfMajorPerformanceCaveat: true }
+    const gl = (c.getContext('webgl2', opts) ?? c.getContext('webgl', opts)) as WebGLRenderingContext | null
+    if (!gl) return false
+    const info = gl.getExtension('WEBGL_debug_renderer_info')
+    const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) ?? '') : ''
+    gl.getExtension('WEBGL_lose_context')?.loseContext() // 只是问问，别占着一个上下文
+    return !softwareRenderer(name)
   } catch {
     return false
   }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { setLang } from '@/lib/i18n'
 import {
   ageText,
+  agoText,
   apptAtMs,
   followOnChoices,
   resultLabel,
@@ -9,24 +11,39 @@ import {
 } from '@/lib/sales'
 
 describe('sales client helpers', () => {
-  it('followOnChoices: the next 4 dates in MYT', () => {
+  it('followOnChoices: today and the next 4 dates in MYT (same range the server accepts)', () => {
     const now = new Date('2026-12-02T23:30:00+08:00').getTime()
-    expect(followOnChoices(now)).toEqual(['2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'])
+    expect(followOnChoices(now)).toEqual(['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'])
   })
 
   it('followOnChoices: uses the MYT day, not the UTC day', () => {
     /* 00:30 MYT on the 3rd is still the 2nd in UTC */
     const now = new Date('2026-12-03T00:30:00+08:00').getTime()
-    expect(followOnChoices(now)[0]).toBe('2026-12-04')
+    expect(followOnChoices(now)[0]).toBe('2026-12-03')
   })
 
-  it('ageText', () => {
+  it('ageText (Chinese UI)', () => {
     expect(ageText(0)).toBe('刚刚')
     expect(ageText(5)).toBe('5 分钟')
     expect(ageText(59)).toBe('59 分钟')
     expect(ageText(60)).toBe('1 小时')
     expect(ageText(120)).toBe('2 小时')
     expect(ageText(1440)).toBe('1 天')
+  })
+
+  it('ageText (English UI) has no Chinese in it', () => {
+    setLang('en')
+    try {
+      expect(ageText(0)).toBe('just now')
+      expect(ageText(5)).toBe('5 min')
+      expect(ageText(60)).toBe('1 h')
+      expect(ageText(1440)).toBe('1 day')
+      expect(ageText(2880)).toBe('2 days')
+      expect(agoText(60)).toBe('1 h ago')
+    } finally {
+      setLang('zh')
+    }
+    expect(agoText(60)).toBe('1 小时前')
   })
 
   it('telHref keeps digits only', () => {

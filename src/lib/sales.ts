@@ -124,21 +124,36 @@ export function resultLabel(r: Result): string {
   }
 }
 
+/** 等了多久：跟着界面语言（英文界面不再冒出「1 小时」） */
 export function ageText(min: number): string {
   const m = Math.max(0, Math.floor(min))
-  if (m < 1) return '刚刚'
-  if (m < 60) return `${m} 分钟`
-  if (m < 1440) return `${Math.floor(m / 60)} 小时`
-  return `${Math.floor(m / 1440)} 天`
+  if (m < 1) return pick('刚刚', 'just now')
+  if (m < 60) return pick(`${m} 分钟`, `${m} min`)
+  if (m < 1440) {
+    const h = Math.floor(m / 60)
+    return pick(`${h} 小时`, `${h} h`)
+  }
+  const d = Math.floor(m / 1440)
+  return pick(`${d} 天`, d === 1 ? '1 day' : `${d} days`)
+}
+
+/** 「多久以前」：中文是「3 小时前」，英文是「3 h ago」 */
+export function agoText(min: number): string {
+  const a = ageText(min)
+  return pick(`${a}前`, `${a} ago`)
 }
 
 const MYT = 8 * 3600_000
 const DAY = 86400_000
 const mytDate = (ms: number) => new Date(ms + MYT).toISOString().slice(0, 10)
 
-/** 跟进日期能选的：明天起的 4 天（马来西亚日历） */
+/**
+ * 跟进日期能选的：今天起的 5 天（今天 … 第 4 天，马来西亚日历）。
+ * 和服务端一样（sales.ts 的 MAX_FOLLOW_DAYS = 4，今天也收）：
+ * 「今天晚点再打」也是一种跟进，选今天会出「今天要跟进」的提醒。
+ */
 export function followOnChoices(now: number): string[] {
-  return [1, 2, 3, 4].map((k) => mytDate(now + k * DAY))
+  return [0, 1, 2, 3, 4].map((k) => mytDate(now + k * DAY))
 }
 
 export function telHref(phone: string): string {
