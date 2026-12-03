@@ -80,14 +80,33 @@ export function patchToRow(p: Partial<Lead>): Record<string, unknown> {
   return out
 }
 
-export async function sweepOffice(admin: Admin, officeId: string, now: number): Promise<void> {
+/**
+ * known.ownerUid：调用方已经读过这间办公室的组长是谁，就传进来，省一趟查询。
+ *
+ * 三样东西（座位、组长、held 的线索）同时读：sales_stand 只动座位和出勤，
+ * 不碰线索，所以先读线索再收座位，结果和一样一样读完全相同 ——
+ * 只是从三趟来回变成一趟（room 每 10 秒跑一次，每趟都要几十毫秒）。
+ */
+export async function sweepOffice(
+  admin: Admin,
+  officeId: string,
+  now: number,
+  known: { ownerUid?: string | null } = {},
+): Promise<void> {
+  const [seatsRes, officeRes, heldRes] = await Promise.all([
+    admin.from('sales_seats').select('uid, last_seen, last_active').eq('office_id', officeId),
+    known.ownerUid !== undefined
+      ? Promise.resolve({ data: { owner_uid: known.ownerUid }, error: null })
+      : admin.from('offices').select('owner_uid').eq('id', officeId).maybeSingle(),
+    /* 线索：只有 held 的会过期 */
+    admin.from('sales_leads').select('*').eq('office_id', officeId).eq('state', 'held').eq('purged', false),
+  ])
+  if (seatsRes.error) throw new Error(`读座位失败：${seatsRes.error.message}`)
+  if (officeRes.error) throw new Error(`读办公室失败：${officeRes.error.message}`)
+  if (heldRes.error) throw new Error(`读线索失败：${heldRes.error.message}`)
+
   /* 座位 */
-  const { data: seats, error: sErr } = await admin
-    .from('sales_seats')
-    .select('uid, last_seen, last_active')
-    .eq('office_id', officeId)
-  if (sErr) throw new Error(`读座位失败：${sErr.message}`)
-  for (const s of (seats ?? []) as { uid: string; last_seen: string; last_active: string }[]) {
+  for (const s of (seatsRes.data ?? []) as { uid: string; last_seen: string; last_active: string }[]) {
     const why = seatExpired({ lastSeen: ms(s.last_seen) ?? 0, lastActive: ms(s.last_active) ?? 0 }, now)
     if (!why) continue
     const { error } = await admin.rpc('sales_stand', { p_uid: s.uid, p_reason: why })
@@ -95,19 +114,9 @@ export async function sweepOffice(admin: Admin, officeId: string, now: number): 
   }
 
   /* 组长自己手上的线索不按「2 小时没报结果」收（sweepLead 的 leaderUid） */
-  const { data: office, error: oErr } = await admin.from('offices').select('owner_uid').eq('id', officeId).maybeSingle()
-  if (oErr) throw new Error(`读办公室失败：${oErr.message}`)
-  const leaderUid = ((office as { owner_uid?: string } | null)?.owner_uid ?? null) as string | null
+  const leaderUid = ((officeRes.data as { owner_uid?: string | null } | null)?.owner_uid ?? null) as string | null
 
-  /* 线索：只有 held 的会过期 */
-  const { data: held, error: lErr } = await admin
-    .from('sales_leads')
-    .select('*')
-    .eq('office_id', officeId)
-    .eq('state', 'held')
-    .eq('purged', false)
-  if (lErr) throw new Error(`读线索失败：${lErr.message}`)
-  for (const r of (held ?? []) as LeadRow[]) {
+  for (const r of (heldRes.data ?? []) as LeadRow[]) {
     const old = rowToLead(r)
     const hit = sweepLead(old, now, { leaderUid })
     if (!hit) continue

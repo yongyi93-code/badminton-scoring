@@ -81,41 +81,73 @@ export function SalesRoom({ officeId }: { officeId: string }) {
     [replace],
   )
 
+  /*
+   * 每次要换画面（一轮轮询、一个动作）都领一个号；回来的时候号已经不是最新的，
+   * 就不用它 —— 不然点了「拿」之后，一轮早就发出去的轮询晚到，会把画面盖回点之前的样子。
+   */
+  const seq = useRef(0)
+
+  const applyRoom = useCallback((r: RoomData) => {
+    seated.current = r.mySeat !== null
+    if (r.mySeat === null) poolSeen.current = null
+    else {
+      if (newPoolIds(poolSeen.current, r.pool).length > 0) beep()
+      poolSeen.current = new Set(r.pool.map((p) => p.id))
+    }
+    setRoom(r)
+  }, [])
+
   const load = useCallback(async () => {
     const active = touched.current
     touched.current = false
+    const mine = ++seq.current
     try {
       const r = await salesCall<RoomData>('room', { officeId, active })
-      if (!alive.current) return
-      seated.current = r.mySeat !== null
-      if (r.mySeat === null) poolSeen.current = null
-      else {
-        if (newPoolIds(poolSeen.current, r.pool).length > 0) beep()
-        poolSeen.current = new Set(r.pool.map((p) => p.id))
-      }
-      setRoom(r)
+      if (!alive.current || mine !== seq.current) return
+      applyRoom(r)
     } catch (e) {
-      if (alive.current) fail(e)
+      if (alive.current && mine === seq.current) fail(e)
     }
-  }, [officeId, fail])
+  }, [officeId, fail, applyRoom])
 
   useVisiblePoll(() => void load(), POLL_MS)
 
-  async function act(fn: () => Promise<unknown>) {
-    setBusy(true)
-    try {
-      await fn()
-    } catch (e) {
-      fail(e)
-    } finally {
-      if (alive.current) setBusy(false)
-    }
-    await load()
-  }
+  /**
+   * 做一个动作：画面先照着「会成功」改（optimistic），再叫服务端；
+   * 服务端连新的 room 一起回（withRoom），一趟来回就是最终的样子。
+   * 失败（或者旧服务端没带 room）就再读一次 room，画面回到真的样子。
+   */
+  const act = useCallback(
+    async (action: string, body: Record<string, unknown>, optimistic?: (r: RoomData) => RoomData) => {
+      const mine = ++seq.current
+      touched.current = false
+      if (optimistic) setRoom((prev) => (prev ? optimistic(prev) : prev))
+      setBusy(true)
+      let fresh: RoomData | undefined
+      try {
+        fresh = (await salesCall<{ room?: RoomData }>(action, { ...body, officeId, withRoom: true })).room
+      } catch (e) {
+        if (alive.current) fail(e)
+      } finally {
+        if (alive.current) setBusy(false)
+      }
+      if (!alive.current) return
+      if (fresh && mine === seq.current) applyRoom(fresh)
+      else if (!fresh) await load()
+    },
+    [officeId, fail, applyRoom, load],
+  )
 
-  const sit = (seat: number) => act(() => salesCall('sit', { officeId, seat }))
-  const claim = (leadId: string) => act(() => salesCall('claim', { leadId }))
-  const release = (leadId: string) => act(() => salesCall('release', { leadId }))
+  const sit = (seat: number) => act('sit', { seat })
+  const claim = (leadId: string) =>
+    act('claim', { leadId }, (r) => ({ ...r, pool: r.pool.filter((p) => p.id !== leadId) }))
+  const release = (leadId: string) =>
+    act('release', { leadId }, (r) => ({ ...r, mine: r.mine.filter((m) => m.id !== leadId) }))
+  const report = (lead: MineItem, body: Record<string, unknown>) =>
+    act('result', { ...body, leadId: lead.id }, (r) => ({
+      ...r,
+      mine: r.mine.map((m) => (m.id === lead.id ? { ...m, result: body.result as Result } : m)),
+    }))
 
   /* 满座时：列出我的其他办公室，换一间坐 */
   const seatsFull = !!room && room.mySeat === null && room.seats.every((s) => s.name !== null)
@@ -176,7 +208,7 @@ export function SalesRoom({ officeId }: { officeId: string }) {
                   {t('坐下才看得到号码；没坐着也可以报结果、放回池子', 'Sit down to see the numbers. You can still record a result or put one back.')}
                 </p>
                 {mine.map((m) => (
-                  <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onDone={load} onError={fail} />
+                  <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onReport={(b) => report(m, b)} />
                 ))}
               </>
             )}
@@ -202,7 +234,7 @@ export function SalesRoom({ officeId }: { officeId: string }) {
                   <EmptyState icon="📞" title={t('手上还没有顾客', 'No customers yet')} hint={t('从下面的池子拿', 'Take one from the pool below')} />
                 ) : (
                   mine.map((m) => (
-                    <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onDone={load} onError={fail} />
+                    <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onReport={(b) => report(m, b)} />
                   ))
                 )}
 
@@ -264,14 +296,13 @@ function MineCard({
   lead,
   busy,
   onRelease,
-  onDone,
-  onError,
+  onReport,
 }: {
   lead: MineItem
   busy: boolean
   onRelease: () => void
-  onDone: () => Promise<void> | void
-  onError: (e: unknown) => void
+  /** 报结果（画面先改，错了会弹提示、再读回真的样子） */
+  onReport: (body: Record<string, unknown>) => Promise<void>
 }) {
   const t = useT()
   const [pick, setPick] = useState<Result | null>(null)
@@ -284,24 +315,22 @@ function MineCard({
 
   async function submit() {
     if (!pick) return
-    const body: Record<string, unknown> = { leadId: lead.id, result: pick }
+    const body: Record<string, unknown> = { result: pick }
     if (pick === 'followup') body.followOn = followOn
     if (pick === 'appt') {
       const at = apptAtMs(date, time)
       if (at !== null) body.apptAt = at
     }
     if (pick === 'others' || note.trim()) body.note = note.trim()
+    /* 选项先收起来：结果标签马上换，不用等服务端 */
+    setPick(null)
+    setNote('')
     setSending(true)
     try {
-      await salesCall('result', body)
-      setPick(null)
-      setNote('')
-    } catch (e) {
-      onError(e)
+      await onReport(body)
     } finally {
       setSending(false)
     }
-    await onDone()
   }
 
   return (
@@ -335,13 +364,13 @@ function MineCard({
 
       {pick === 'followup' && (
         <div className="flex flex-wrap gap-2">
-          {choices.map((d) => (
+          {choices.map((d, i) => (
             <button
               key={d}
               onClick={() => setFollowOn(d)}
               className={cx('h-11 rounded-lg px-3 text-label', followOn === d ? 'bg-brand-100 text-brand-600 font-semibold' : 'bg-fill')}
             >
-              {d.slice(5)}
+              {i === 0 ? t('今天', 'Today') : d.slice(5)}
             </button>
           ))}
         </div>

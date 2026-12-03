@@ -286,6 +286,70 @@ describe('names and phones', () => {
   })
 })
 
+describe('withRoom: an action brings back the fresh room in the same call', () => {
+  it('sit / claim / result / release / stand each return { ok, room } equal to a room call', async () => {
+    await joinA(bob, 'Bob')
+    const id = await addLead('Sky Villa')
+    const w = { withRoom: true, officeId: OFFICE_A }
+
+    const sat = await bob({ action: 'sit', officeId: OFFICE_A, seat: 2, withRoom: true })
+    expect(sat.status).toBe(200)
+    expect(sat.body!.ok).toBe(true)
+    expect((sat.body!.room as Row).mySeat).toBe(2)
+    expect(((sat.body!.room as Row).pool as Row[]).map((p) => p.id)).toEqual([id])
+
+    const got = await bob({ action: 'claim', leadId: id, ...w })
+    expect(got.body!.ok).toBe(true)
+    const r1 = got.body!.room as Row
+    expect((r1.pool as Row[]).length).toBe(0)
+    expect((r1.mine as Row[]).map((m) => m.id)).toEqual([id])
+    expect((r1.mine as Row[])[0].phone).toBeTruthy()
+    /* the bundled room is the same as asking for one */
+    expect(r1).toEqual((await room(bob)).body)
+
+    const res = await bob({ action: 'result', leadId: id, result: 'npu', ...w })
+    expect(((res.body!.room as Row).mine as Row[])[0].result).toBe('npu')
+
+    const back = await bob({ action: 'release', leadId: id, ...w })
+    expect(((back.body!.room as Row).pool as Row[]).map((p) => p.id)).toEqual([id])
+
+    const up = await bob({ action: 'stand', ...w })
+    expect((up.body!.room as Row).mySeat).toBeNull()
+  })
+
+  it('counts as active (the seat is not freed as idle right after a tap)', async () => {
+    await joinA(bob, 'Bob')
+    const id = await addLead()
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    /* heartbeats keep coming (polls with active: false), so only the 15-min idle rule matters */
+    const idleFor = async (min: number) => {
+      for (let i = 0; i < min; i++) {
+        tick(MIN)
+        await room(bob, false)
+      }
+    }
+    await idleFor(14)
+    await bob({ action: 'claim', leadId: id, withRoom: true, officeId: OFFICE_A })
+    await idleFor(14)
+    /* 28 min after sitting, but only 14 since the tap */
+    expect((await room(bob, false)).body!.mySeat).toBe(1)
+    await idleFor(2)
+    expect((await room(bob, false)).body!.mySeat).toBeNull()
+  })
+
+  it('a failed action returns only the error, no room; without withRoom nothing changes', async () => {
+    await joinA(bob, 'Bob')
+    const id = await addLead()
+    const r = await bob({ action: 'claim', leadId: id, withRoom: true, officeId: OFFICE_A })
+    expect(r.status).toBe(403)
+    expect(r.body).toEqual({ error: 'not-seated' })
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    expect((await bob({ action: 'claim', leadId: id })).body).toEqual({ ok: true })
+    /* room is never bundled for leader or read-only actions */
+    expect((await bob({ action: 'offices', withRoom: true, officeId: OFFICE_A })).body).not.toHaveProperty('room')
+  })
+})
+
 describe('claim', () => {
   it('must be seated; the 6th claim is full; an assigned lead does not count', async () => {
     await joinA(bob, 'Bob')

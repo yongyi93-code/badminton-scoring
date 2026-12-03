@@ -86,27 +86,50 @@ export async function membersOf(admin: Admin, officeId: string): Promise<MemberR
   ) ?? []) as MemberRow[]
 }
 
-/** 组长 / 成员 / 都不是。被移出的算不是 */
-export async function roleIn(admin: Admin, officeId: string, uid: string): Promise<'leader' | 'agent' | null> {
-  const office = await officeById(admin, officeId)
-  if (!office) return null
-  if (office.owner_uid === uid) return 'leader'
-  const m = check(
-    await admin
+export type Role = 'leader' | 'agent'
+
+/**
+ * 我在这间办公室是什么（组长 / 成员 / 都不是，被移出的算不是），顺便带回办公室那一行。
+ * 办公室和成员行同时读：一趟来回，不是两趟。
+ */
+export async function memberOf(
+  admin: Admin,
+  officeId: string,
+  uid: string,
+): Promise<{ role: Role | null; office: OfficeRow | null }> {
+  const [office, m] = await Promise.all([
+    officeById(admin, officeId),
+    admin
       .from('office_members')
       .select('removed_at')
       .eq('office_id', officeId)
       .eq('uid', uid)
-      .maybeSingle(),
-    '读成员失败',
-  ) as { removed_at: string | null } | null
-  return m && !m.removed_at ? 'agent' : null
+      .maybeSingle()
+      .then((r) => check(r, '读成员失败') as { removed_at: string | null } | null),
+  ])
+  if (!office) return { role: null, office: null }
+  if (office.owner_uid === uid) return { role: 'leader', office }
+  return { role: m && !m.removed_at ? 'agent' : null, office }
+}
+
+/** 组长 / 成员 / 都不是。被移出的算不是 */
+export async function roleIn(admin: Admin, officeId: string, uid: string): Promise<Role | null> {
+  return (await memberOf(admin, officeId, uid)).role
 }
 
 export async function requireMember(admin: Admin, officeId: string, uid: string) {
-  const role = await roleIn(admin, officeId, uid)
-  if (!role) fail(403, 'not-member')
-  return role!
+  return (await requireMemberOffice(admin, officeId, uid)).role
+}
+
+/** 同 requireMember，再带回办公室那一行（后面要用组长是谁、场景的，不用再读一次） */
+export async function requireMemberOffice(
+  admin: Admin,
+  officeId: string,
+  uid: string,
+): Promise<{ role: Role; office: OfficeRow }> {
+  const r = await memberOf(admin, officeId, uid)
+  if (!r.role || !r.office) fail(403, 'not-member')
+  return r as { role: Role; office: OfficeRow }
 }
 
 export async function seatOf(admin: Admin, uid: string): Promise<SeatRow | null> {

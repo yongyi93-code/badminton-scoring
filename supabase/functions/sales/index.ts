@@ -22,6 +22,9 @@
  *                                      持有人才能报（没坐着也行：站起来之后还能把手上的报完）
  *   release { leadId }               → { ok }   持有人（坐不坐都行）或组长
  *
+ *   sit / stand / claim / result / release 带 { withRoom: true, officeId } 的话，
+ *   成功时回 { ok, room }：room 和单独叫 room（active: true）一样，App 省一趟来回。
+ *
  * 组长（offices.owner_uid 是自己，不然 403 not-leader）：
  *   leader  { officeId }  → { leads, seats, members, views, counts, scene, legacyFull, code: null }
  *           leads：池里和手上的全部 + 垃圾桶里最近的 BIN_SHOWN 条（一页一页读完，不止 1000 行）
@@ -60,6 +63,7 @@ import {
   isUuid,
   iso,
   leadById,
+  memberOf,
   membersOf,
   nameMap,
   officeById,
@@ -69,6 +73,7 @@ import {
   ownedOffice,
   readAll,
   requireMember,
+  requireMemberOffice,
   roleIn,
   seatList,
   seatOf,
@@ -209,32 +214,46 @@ async function join(c: Ctx) {
   return { officeId }
 }
 
+/*
+ * room 每 10 秒轮询一次，每个人都在跑：它慢，整个销售部就卡。
+ * 所以能同时读的都同时读（之前一样一样读，十几趟来回，测下来要 1–2 秒）：
+ *   1. 我是不是成员 + 办公室那一行（一趟）
+ *   2. 收过期的座位和线索（一趟读；真有过期的才多写几下）
+ *   3. 座位、成员名字、池子、我手上的（一趟）
+ *   4. 更新我的心跳 + 查这一小时看过哪些号码（一趟），要记的话再写一下
+ * 收过期一定在 3 之前：池子和手上的要是收完之后的样子。
+ */
 async function room(c: Ctx) {
   const officeId = officeIdOf(c.body)
-  await requireMember(c.admin, officeId, c.uid)
-  await sweepOffice(c.admin, officeId, c.now)
+  const { office } = await requireMemberOffice(c.admin, officeId, c.uid)
+  await sweepOffice(c.admin, officeId, c.now, { ownerUid: office.owner_uid })
 
-  const office = await officeById(c.admin, officeId)
-  const seats = await seatsIn(c.admin, officeId)
+  const [seats, members, poolRows, heldRows] = await Promise.all([
+    seatsIn(c.admin, officeId),
+    membersOf(c.admin, officeId),
+    /* 池子先一起读：没坐着就丢掉不回（比先等座位再读省一趟） */
+    c.admin
+      .from('sales_leads')
+      .select('id, project, received_at, pooled_at')
+      .eq('office_id', officeId)
+      .eq('state', 'pool')
+      .eq('purged', false)
+      .then((r) => check(r, '读池子失败')),
+    c.admin
+      .from('sales_leads')
+      .select('*')
+      .eq('office_id', officeId)
+      .eq('holder', c.uid)
+      .eq('state', 'held')
+      .eq('purged', false)
+      .then((r) => check(r, '读线索失败')),
+  ])
   const me = seats.find((s) => s.uid === c.uid) ?? null
-  if (me) {
-    const patch: Record<string, string> = { last_seen: iso(c.now) }
-    if (c.body.active === true) patch.last_active = iso(c.now)
-    check(await c.admin.from('sales_seats').update(patch).eq('uid', c.uid).eq('office_id', officeId), '改座位失败')
-  }
-  const names = nameMap(await membersOf(c.admin, officeId))
+  const names = nameMap(members)
 
   let pool: { id: string; project: string; ageMin: number }[] = []
   if (me) {
-    const rows = (check(
-      await c.admin
-        .from('sales_leads')
-        .select('id, project, received_at, pooled_at')
-        .eq('office_id', officeId)
-        .eq('state', 'pool')
-        .eq('purged', false),
-      '读池子失败',
-    ) ?? []) as { id: string; project: string; received_at: string; pooled_at?: string | null }[]
+    const rows = (poolRows ?? []) as { id: string; project: string; received_at: string; pooled_at?: string | null }[]
     /* 等了多久：从最近一次进池子算（放回池的不会一回来就显示等了好几天） */
     pool = rows
       .map((r) => ({ r, t: ms(r.pooled_at) ?? ms(r.received_at) ?? c.now }))
@@ -242,16 +261,28 @@ async function room(c: Ctx) {
       .map(({ r, t }) => ({ id: r.id, project: r.project ?? '', ageMin: Math.max(0, Math.floor((c.now - t) / 60_000)) }))
   }
 
-  const held = ((check(
-    await c.admin
-      .from('sales_leads')
-      .select('*')
-      .eq('office_id', officeId)
-      .eq('holder', c.uid)
-      .eq('state', 'held')
-      .eq('purged', false),
-    '读线索失败',
-  ) ?? []) as LeadRow[]).sort((a, b) => (ms(a.claimed_at) ?? 0) - (ms(b.claimed_at) ?? 0))
+  const held = ((heldRows ?? []) as LeadRow[]).sort((a, b) => (ms(a.claimed_at) ?? 0) - (ms(b.claimed_at) ?? 0))
+
+  /*
+   * 心跳和下面查看号码记录同时跑。出错先接住、最后再抛：
+   * 一个先失败、还没人 await 的 promise 会变成「没人处理的拒绝」。
+   */
+  let heartbeatError: unknown = null
+  let heartbeat: Promise<void> = Promise.resolve()
+  if (me) {
+    const patch: Record<string, string> = { last_seen: iso(c.now) }
+    if (c.body.active === true) patch.last_active = iso(c.now)
+    heartbeat = Promise.resolve(
+      c.admin
+        .from('sales_seats')
+        .update(patch)
+        .eq('uid', c.uid)
+        .eq('office_id', officeId)
+        .then((r) => void check(r, '改座位失败')),
+    ).catch((e) => {
+      heartbeatError = e
+    })
+  }
 
   const mine: Record<string, unknown>[] = []
   const views: Record<string, unknown>[] = []
@@ -296,6 +327,9 @@ async function room(c: Ctx) {
     if (fresh.length > 0) check(await c.admin.from('sales_phone_views').insert(fresh), '记看号码失败')
   }
 
+  await heartbeat
+  if (heartbeatError) throw heartbeatError
+
   return {
     seats: seatList(seats, names).map((s) => ({ seat: s.seat, name: s.name, me: s.uid === c.uid })),
     mySeat: me ? Number(me.seat) : null,
@@ -332,14 +366,19 @@ async function stand(c: Ctx) {
 
 async function claim(c: Ctx) {
   const leadId = leadIdOf(c.body)
+  /* 线索和我的座位同时读（一趟来回） */
+  const [target, seat] = await Promise.all([leadById(c.admin, leadId), seatOf(c.admin, c.uid)])
   /* 组长不认领自己办公室的线索（没坐着也先给这个错，说清楚为什么） */
-  const target = await leadById(c.admin, leadId)
-  if (target && (await roleIn(c.admin, target.office_id, c.uid)) === 'leader') fail(403, 'leader-no-seat')
-  const seat = await seatOf(c.admin, c.uid)
+  const targetInfo = target ? await memberOf(c.admin, target.office_id, c.uid) : null
+  if (targetInfo?.role === 'leader') fail(403, 'leader-no-seat')
   if (!seat) fail(403, 'not-seated')
   const officeId = seat!.office_id
-  if ((await requireMember(c.admin, officeId, c.uid)) === 'leader') fail(403, 'leader-no-seat')
-  await sweepOffice(c.admin, officeId, c.now)
+  /* 线索就在我坐的这间：上面已经问过我是什么，不再问一次 */
+  const info =
+    targetInfo && target!.office_id === officeId ? targetInfo : await memberOf(c.admin, officeId, c.uid)
+  if (!info.role || !info.office) fail(403, 'not-member')
+  if (info.role === 'leader') fail(403, 'leader-no-seat')
+  await sweepOffice(c.admin, officeId, c.now, { ownerUid: info.office!.owner_uid })
   const res = check(
     await c.admin.rpc('sales_claim', { p_uid: c.uid, p_office: officeId, p_lead: leadId, p_max: MAX_HELD }),
     'sales_claim 失败',
@@ -680,6 +719,9 @@ const ACTIONS: Record<string, (c: Ctx) => Promise<unknown>> = {
   remove,
 }
 
+/** 这些动作可以顺便带回新的 room（body.withRoom = true，且带 officeId） */
+const WITH_ROOM = new Set(['sit', 'stand', 'claim', 'result', 'release'])
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
   if (req.method !== 'POST') return json({ error: 'method' }, 405)
@@ -697,7 +739,18 @@ Deno.serve(async (req) => {
     const action = body.action
     if (typeof action !== 'string' || !Object.hasOwn(ACTIONS, action)) return json({ error: 'bad-action' }, 400)
 
-    return json(await ACTIONS[action]({ admin, uid, key, now: Date.now(), body }), 200)
+    const c: Ctx = { admin, uid, key, now: Date.now(), body }
+    const out = await ACTIONS[action](c)
+    /*
+     * 销售室的动作做完，App 本来还要再叫一次 room 才看得到结果（又一趟来回）。
+     * 带了 withRoom 和 officeId 的话，这里直接把新的 room 一起回去。
+     * 动作失败的话上面已经抛了，不会走到这里。
+     */
+    if (body.withRoom === true && WITH_ROOM.has(action) && typeof body.officeId === 'string') {
+      /* 人刚点过东西：算 active（座位不会因此被当成 idle 收掉） */
+      return json({ ...(out as object), room: await room({ ...c, now: Date.now(), body: { ...body, active: true } }) }, 200)
+    }
+    return json(out, 200)
   } catch (e) {
     if (e instanceof Fail) return json({ error: e.code }, e.status)
     console.error('sales 炸了:', describe(e))
