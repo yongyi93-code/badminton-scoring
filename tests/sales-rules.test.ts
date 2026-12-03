@@ -169,4 +169,11 @@ describe('seatExpired', () => {
     expect(seatExpired({ lastSeen: now, lastActive: now }, now)).toBeNull()
     expect(seatExpired({ lastSeen: now - 60_000, lastActive: now - 14 * 60_000 }, now)).toBeNull()
   })
+
+  it('打电话中（callUntil 还没到）不收；过了照平常规则', () => {
+    const quiet = { lastSeen: now - 30 * 60_000, lastActive: now - 30 * 60_000 }
+    expect(seatExpired({ ...quiet, callUntil: now + 60_000 }, now)).toBeNull()
+    expect(seatExpired({ ...quiet, callUntil: now }, now)).toBe('offline')
+    expect(seatExpired({ ...quiet, callUntil: null }, now)).toBe('offline')
+  })
 })

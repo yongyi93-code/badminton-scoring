@@ -17,6 +17,9 @@
  *                                      没坐着也看得到自己手上的线索（只有项目和结果，没名字号码）
  *   sit     { officeId, seat }       → { ok }   409 taken；组长 403 leader-no-seat
  *   stand                            → { ok }
+ *   call    { officeId, leadId }     → { ok, callUntil }   点了号码要打电话：座位保留 45 分钟
+ *                                      （没心跳也不收）；403 not-seated / not-holder。
+ *                                      回来碰一下屏幕（room active: true）就清掉
  *   claim   { leadId }               → { ok }   403 not-seated / leader-no-seat / 409 taken / full
  *   result  { leadId, result, note?, followOn?, apptAt? } → { ok }   400 规则的错
  *                                      持有人才能报（没坐着也行：站起来之后还能把手上的报完）
@@ -46,6 +49,7 @@ import { callerUid, CORS, describe, getAdmin, json, type Admin } from '../_share
 import { hashKey } from '../_shared/office.ts'
 import {
   applyResult,
+  CALL_MS,
   dueReminder,
   MAX_HELD,
   mytDate,
@@ -270,8 +274,12 @@ async function room(c: Ctx) {
   let heartbeatError: unknown = null
   let heartbeat: Promise<void> = Promise.resolve()
   if (me) {
-    const patch: Record<string, string> = { last_seen: iso(c.now) }
-    if (c.body.active === true) patch.last_active = iso(c.now)
+    const patch: Record<string, string | null> = { last_seen: iso(c.now) }
+    /* 碰过屏幕 = 人回来了：打电话保留的座位回到平常的规则 */
+    if (c.body.active === true) {
+      patch.last_active = iso(c.now)
+      patch.call_until = null
+    }
     heartbeat = Promise.resolve(
       c.admin
         .from('sales_seats')
@@ -357,6 +365,28 @@ async function sit(c: Ctx) {
   if (res === 'taken') fail(409, 'taken')
   if (res !== 'ok') throw new Error(`sales_sit 回了没见过的：${String(res)}`)
   return { ok: true }
+}
+
+/**
+ * 点了号码要打电话：座位保留 CALL_MS（App 去了后台，没有心跳也不收）。
+ * 只有坐在这间、手上拿着这条的人可以。回到 App 碰一下屏幕（room active）就清掉。
+ */
+async function call(c: Ctx) {
+  const officeId = officeIdOf(c.body)
+  const leadId = leadIdOf(c.body)
+  const [seat, lead] = await Promise.all([seatOf(c.admin, c.uid), leadById(c.admin, leadId)])
+  if (!seat || seat.office_id !== officeId) fail(403, 'not-seated')
+  if (!lead || lead.office_id !== officeId || lead.state !== 'held' || lead.holder !== c.uid) fail(403, 'not-holder')
+  const until = c.now + CALL_MS
+  check(
+    await c.admin
+      .from('sales_seats')
+      .update({ call_until: iso(until), last_seen: iso(c.now), last_active: iso(c.now) })
+      .eq('uid', c.uid)
+      .eq('office_id', officeId),
+    '改座位失败',
+  )
+  return { ok: true, callUntil: until }
 }
 
 async function stand(c: Ctx) {
@@ -708,6 +738,7 @@ const ACTIONS: Record<string, (c: Ctx) => Promise<unknown>> = {
   room,
   sit,
   stand,
+  call,
   claim,
   result,
   release,

@@ -74,6 +74,10 @@ create table if not exists public.sales_seats (
   primary key (office_id, seat)
 );
 
+-- 正在打电话：点了号码之后座位保留到这个时间（App 在后台没有心跳也不收）。
+-- 回到 App 碰一下屏幕就清掉，回到平常的规则。后加的列，重跑也不出错。
+alter table public.sales_seats add column if not exists call_until timestamptz;
+
 alter table public.sales_seats enable row level security;
 revoke all on public.sales_seats from anon, authenticated;
 grant select, insert, update, delete on public.sales_seats to service_role;

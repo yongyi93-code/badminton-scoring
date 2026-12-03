@@ -143,6 +143,15 @@ export function SalesRoom({ officeId }: { officeId: string }) {
     act('claim', { leadId }, (r) => ({ ...r, pool: r.pool.filter((p) => p.id !== leadId) }))
   const release = (leadId: string) =>
     act('release', { leadId }, (r) => ({ ...r, mine: r.mine.filter((m) => m.id !== leadId) }))
+  /*
+   * 点了号码 → 去拨号，App 跑到后台、没有心跳：先叫服务端把座位留着（45 分钟）。
+   * 不等它回来（拨号不能卡住）；失败也不管，最坏就是照平常规则 2 分钟后让座。
+   * 这一下点击不算「人回来了」：不然下一轮轮询带 active，服务端就把保留清掉了。
+   */
+  const startCall = (leadId: string) => {
+    touched.current = false
+    void salesCall('call', { officeId, leadId }).catch(() => {})
+  }
   const report = (lead: MineItem, body: Record<string, unknown>) =>
     act('result', { ...body, leadId: lead.id }, (r) => ({
       ...r,
@@ -208,7 +217,7 @@ export function SalesRoom({ officeId }: { officeId: string }) {
                   {t('坐下才看得到号码；没坐着也可以报结果、放回池子', 'Sit down to see the numbers. You can still record a result or put one back.')}
                 </p>
                 {mine.map((m) => (
-                  <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onReport={(b) => report(m, b)} />
+                  <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onReport={(b) => report(m, b)} onCall={() => startCall(m.id)} />
                 ))}
               </>
             )}
@@ -234,7 +243,7 @@ export function SalesRoom({ officeId }: { officeId: string }) {
                   <EmptyState icon="📞" title={t('手上还没有顾客', 'No customers yet')} hint={t('从下面的池子拿', 'Take one from the pool below')} />
                 ) : (
                   mine.map((m) => (
-                    <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onReport={(b) => report(m, b)} />
+                    <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onReport={(b) => report(m, b)} onCall={() => startCall(m.id)} />
                   ))
                 )}
 
@@ -297,10 +306,13 @@ function MineCard({
   busy,
   onRelease,
   onReport,
+  onCall,
 }: {
   lead: MineItem
   busy: boolean
   onRelease: () => void
+  /** 点了号码去打电话（座位保留） */
+  onCall: () => void
   /** 报结果（画面先改，错了会弹提示、再读回真的样子） */
   onReport: (body: Record<string, unknown>) => Promise<void>
 }) {
@@ -343,7 +355,7 @@ function MineCard({
         {lead.result && <Pill tone="brand">{resultLabel(lead.result)}</Pill>}
       </div>
       {lead.phone && (
-        <a href={telHref(lead.phone)} className="text-brand-600 block py-1 text-lg font-semibold">
+        <a href={telHref(lead.phone)} onClick={onCall} className="text-brand-600 block py-1 text-lg font-semibold">
           {lead.phone}
         </a>
       )}

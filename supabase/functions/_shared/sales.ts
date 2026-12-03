@@ -20,6 +20,8 @@ export const NPU_MS = 45 * 60_000
 export const FOLLOWUP_MS = 4 * 86400_000
 export const IDLE_MS = 15 * 60_000
 export const OFFLINE_MS = 2 * 60_000
+/** 点了号码打电话：座位保留这么久（App 在后台，没有心跳） */
+export const CALL_MS = 45 * 60_000
 export const PURGE_MS = 90 * 86400_000
 export const UNCLAIMED_ALERT_MS = 30 * 60_000
 
@@ -142,11 +144,15 @@ export function applyResult(
   }
 }
 
-/** 座位：先看心跳（offline），再看有没有动过（idle） */
+/**
+ * 座位：正在打电话（callUntil 还没到）就不收；不然先看心跳（offline），再看有没有动过（idle）。
+ * 电话打完 callUntil 过了，还没回来的照平常规则收（心跳早就停了 → offline）。
+ */
 export function seatExpired(
-  s: { lastSeen: number; lastActive: number },
+  s: { lastSeen: number; lastActive: number; callUntil?: number | null },
   now: number,
 ): 'idle' | 'offline' | null {
+  if (s.callUntil != null && now < s.callUntil) return null
   if (now - s.lastSeen >= OFFLINE_MS) return 'offline'
   if (now - s.lastActive >= IDLE_MS) return 'idle'
   return null

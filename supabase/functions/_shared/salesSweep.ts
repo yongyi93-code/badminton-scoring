@@ -94,7 +94,7 @@ export async function sweepOffice(
   known: { ownerUid?: string | null } = {},
 ): Promise<void> {
   const [seatsRes, officeRes, heldRes] = await Promise.all([
-    admin.from('sales_seats').select('uid, last_seen, last_active').eq('office_id', officeId),
+    admin.from('sales_seats').select('uid, last_seen, last_active, call_until').eq('office_id', officeId),
     known.ownerUid !== undefined
       ? Promise.resolve({ data: { owner_uid: known.ownerUid }, error: null })
       : admin.from('offices').select('owner_uid').eq('id', officeId).maybeSingle(),
@@ -106,8 +106,11 @@ export async function sweepOffice(
   if (heldRes.error) throw new Error(`读线索失败：${heldRes.error.message}`)
 
   /* 座位 */
-  for (const s of (seatsRes.data ?? []) as { uid: string; last_seen: string; last_active: string }[]) {
-    const why = seatExpired({ lastSeen: ms(s.last_seen) ?? 0, lastActive: ms(s.last_active) ?? 0 }, now)
+  for (const s of (seatsRes.data ?? []) as { uid: string; last_seen: string; last_active: string; call_until?: string | null }[]) {
+    const why = seatExpired(
+      { lastSeen: ms(s.last_seen) ?? 0, lastActive: ms(s.last_active) ?? 0, callUntil: ms(s.call_until) },
+      now,
+    )
     if (!why) continue
     const { error } = await admin.rpc('sales_stand', { p_uid: s.uid, p_reason: why })
     if (error) throw new Error(`sales_stand 失败：${error.message}`)

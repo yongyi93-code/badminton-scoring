@@ -286,6 +286,75 @@ describe('names and phones', () => {
   })
 })
 
+describe('call: tapping the number keeps the seat while the app is in the background', () => {
+  /* someone else polling is what runs the sweep while Bob is away */
+  async function bobOnCallFor(min: number) {
+    for (let i = 0; i < min; i++) {
+      tick(MIN)
+      await room(carol, false)
+    }
+  }
+
+  it('a 30-minute call with no heartbeat: Bob is still seated and still sees the number', async () => {
+    await joinA(bob, 'Bob')
+    await joinA(carol, 'Carol')
+    const id = await addLead()
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    await bob({ action: 'claim', leadId: id })
+
+    const c = await bob({ action: 'call', officeId: OFFICE_A, leadId: id })
+    expect(c.status).toBe(200)
+    expect(c.body!.callUntil).toBe(Date.now() + 45 * MIN)
+
+    await bobOnCallFor(30)
+    const back = await room(bob)
+    expect(back.body!.mySeat).toBe(1)
+    expect((back.body!.mine as Row[])[0].phone).toBeTruthy()
+    /* touching the screen (active) clears the hold: normal rules again */
+    expect(fake.db.sales_seats.find((s) => s.uid === BOB)!.call_until).toBeNull()
+  })
+
+  it('never came back: the seat is kept 45 min, then freed as offline', async () => {
+    await joinA(bob, 'Bob')
+    await joinA(carol, 'Carol')
+    const id = await addLead()
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    await bob({ action: 'claim', leadId: id })
+    await bob({ action: 'call', officeId: OFFICE_A, leadId: id })
+
+    await bobOnCallFor(44)
+    expect(fake.db.sales_seats.some((s) => s.uid === BOB)).toBe(true)
+    await bobOnCallFor(2)
+    expect(fake.db.sales_seats.some((s) => s.uid === BOB)).toBe(false)
+    /* the lead stays his: he can still record the result without a seat */
+    expect(lead(id)).toMatchObject({ state: 'held', holder: BOB })
+    expect((await bob({ action: 'result', leadId: id, result: 'appt', apptAt: Date.now() + 86400_000 })).status).toBe(200)
+  })
+
+  it('without call, the same quiet spell frees the seat after 2 min (unchanged)', async () => {
+    await joinA(bob, 'Bob')
+    await joinA(carol, 'Carol')
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    await bobOnCallFor(2)
+    expect(fake.db.sales_seats.some((s) => s.uid === BOB)).toBe(false)
+  })
+
+  it('only a seated holder of that lead can call', async () => {
+    await joinA(bob, 'Bob')
+    await joinA(carol, 'Carol')
+    const id = await addLead()
+    expect((await bob({ action: 'call', officeId: OFFICE_A, leadId: id })).body).toEqual({ error: 'not-seated' })
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    expect((await bob({ action: 'call', officeId: OFFICE_A, leadId: id })).body).toEqual({ error: 'not-holder' })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    await carol({ action: 'claim', leadId: id })
+    expect((await bob({ action: 'call', officeId: OFFICE_A, leadId: id })).body).toEqual({ error: 'not-holder' })
+  })
+})
+
 describe('withRoom: an action brings back the fresh room in the same call', () => {
   it('sit / claim / result / release / stand each return { ok, room } equal to a room call', async () => {
     await joinA(bob, 'Bob')
