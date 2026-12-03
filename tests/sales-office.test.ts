@@ -276,12 +276,20 @@ describe('tick: purge details', () => {
     expect(leads()[0].phone_enc).not.toBeNull()
   })
 
-  it('a purged pool lead goes to the bin; a held one keeps its state', async () => {
+  it('purged leads go to the bin, held ones too (holder kept for the export)', async () => {
     await seedLead('p', { last_touch: iso(T0 - 91 * DAY) })
     await seedLead('h', { last_touch: iso(T0 - 91 * DAY), state: 'held', holder: BOB, claimed_at: iso(T0 - 91 * DAY), result: 'others', result_at: iso(T0 - 91 * DAY) })
     await tick()
     expect(leads().find((l) => l.id === 'p')).toMatchObject({ purged: true, state: 'bin' })
-    expect(leads().find((l) => l.id === 'h')).toMatchObject({ purged: true, state: 'held', phone_enc: null })
+    expect(leads().find((l) => l.id === 'h')).toMatchObject({ purged: true, state: 'bin', holder: BOB, phone_enc: null })
+  })
+
+  it('a lead purged by the old version and stuck in held is moved to the bin (it was eating a slot of the 5)', async () => {
+    await seedLead('stuck', { state: 'held', holder: BOB, purged: true, name_enc: null, phone_enc: null, phone_hash: null, claimed_at: iso(T0 - DAY), result: 'appt', result_at: iso(T0 - DAY) })
+    await seedLead('live', { state: 'held', holder: BOB, claimed_at: iso(T0 - MIN), result: 'appt', result_at: iso(T0 - MIN) })
+    await tick()
+    expect(leads().find((l) => l.id === 'stuck')).toMatchObject({ state: 'bin', holder: BOB, purged: true })
+    expect(leads().find((l) => l.id === 'live')).toMatchObject({ state: 'held', holder: BOB, purged: false })
   })
 
   it('250 stale leads are purged with .in() chunks of at most 100', async () => {

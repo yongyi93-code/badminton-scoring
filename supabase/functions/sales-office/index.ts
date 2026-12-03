@@ -328,7 +328,7 @@ async function tick(c: Ctx) {
    * 就是一条新线索（唯一键允许很多个 null），不会被当成「认得」丢掉。
    * 这条线索的事件备注（OTHERS 写的那句）也一起清掉。
    * 更新自己再带一遍 last_touch / purged 做条件：读和写之间有人刚动过这条线索，
-   * 就改不到它（清掉的东西找不回来）。池里的没号码没法打，顺手进垃圾桶；被持有的保持原状态。
+   * 就改不到它（清掉的东西找不回来）。没号码就没法打：池里的、被持有的都进垃圾桶。
    */
   const cutoff = iso(c.now - PURGE_MS)
   const stale = (check(
@@ -356,11 +356,16 @@ async function tick(c: Ctx) {
     ) ?? []) as { id: string }[]
     purged.push(...rows.map((r) => r.id))
   }
+  /*
+   * 被持有的也进垃圾桶（holder 留着，导出看得到是谁的）。以前保持 held：
+   * 但 room / 组长屏都不显示清过的线索、过期扫描也跳过它，
+   * sales_claim 却照样把它算进「手上最多 5 个」—— 持有人凭空少一个位子，永远拿不回来。
+   */
   for (const part of chunks(stale.filter((s) => s.state !== 'pool').map((s) => s.id))) {
     const rows = (check(
       await c.admin
         .from('sales_leads')
-        .update(wipe)
+        .update({ ...wipe, state: 'bin' })
         .in('id', part)
         .eq('purged', false)
         .lt('last_touch', cutoff)
@@ -369,6 +374,16 @@ async function tick(c: Ctx) {
     ) ?? []) as { id: string }[]
     purged.push(...rows.map((r) => r.id))
   }
+  /* 旧版本清过、还卡在 held 的（占着持有人的位子）：一并放进垃圾桶 */
+  check(
+    await c.admin
+      .from('sales_leads')
+      .update({ state: 'bin' })
+      .eq('office_id', c.officeId)
+      .eq('purged', true)
+      .eq('state', 'held'),
+    '收清过的线索失败',
+  )
   for (const part of chunks(purged)) {
     check(
       await c.admin.from('sales_events').update({ note: null }).eq('office_id', c.officeId).in('lead_id', part),
