@@ -15,13 +15,19 @@ export type OfficeRole = 'leader' | 'agent'
 export type OfficeItem = { id: string; name: string; role: OfficeRole }
 
 export type SeatItem = { seat: number; name: string | null; me: boolean }
-export type PoolItem = { id: string; project: string; ageMin: number }
+/** held：在我手上；back：放回池了、我还能跟进；locked：别的 agent 约到了（黄色，不能报） */
+export type MineStatus = 'held' | 'back' | 'locked'
 export type MineItem = {
   id: string
   project: string
+  status: MineStatus
+  /** 在手上的还能留到什么时候（毫秒）；不会过期 → null */
+  until: number | null
   result: Result | null
   followOn: string | null
   apptAt: number | null
+  /** 我几时拿到的（毫秒）；不知道 → null */
+  takenAt?: number | null
   name?: string
   phone?: string
 }
@@ -29,7 +35,13 @@ export type Reminder = { leadId: string; kind: 'followup' | 'appt'; at: string |
 export type RoomData = {
   seats: SeatItem[]
   mySeat: number | null
-  pool: PoolItem[]
+  /** 自己的名字（在办公室里走时头上的名牌）；旧服务端没有 */
+  myName?: string
+  /** 池里还有几条能发给我（坐着才有数） */
+  poolCount: number
+  /** 手上算名额的几条 / 最多几条 */
+  heldCount: number
+  maxHeld: number
   mine: MineItem[]
   reminders: Reminder[]
   scene: object | null
@@ -60,7 +72,7 @@ export type LeaderLead = {
 export type LeaderData = {
   leads: LeaderLead[]
   seats: { seat: number; uid: string | null; name: string | null }[]
-  members: { uid: string; name: string; removed: boolean }[]
+  members: LeaderMember[]
   views: { leadId: string; name: string; at: number | null }[]
   /** 坐着的人今天（马来西亚日期）拿了几个、记了几个 */
   counts?: Record<string, DayCount>
@@ -69,6 +81,8 @@ export type LeaderData = {
   code: string | null
 }
 export type DayCount = { took: number; logged: number }
+/** 成员。part time 有期限（毫秒）；过期的 removed 也是 true */
+export type LeaderMember = { uid: string; name: string; removed: boolean; parttime?: boolean; expiresAt?: number | null }
 
 export class SalesError extends Error {
   code: string
@@ -147,13 +161,9 @@ const MYT = 8 * 3600_000
 const DAY = 86400_000
 const mytDate = (ms: number) => new Date(ms + MYT).toISOString().slice(0, 10)
 
-/**
- * 跟进日期能选的：今天起的 5 天（今天 … 第 4 天，马来西亚日历）。
- * 和服务端一样（sales.ts 的 MAX_FOLLOW_DAYS = 4，今天也收）：
- * 「今天晚点再打」也是一种跟进，选今天会出「今天要跟进」的提醒。
- */
-export function followOnChoices(now: number): string[] {
-  return [0, 1, 2, 3, 4].map((k) => mytDate(now + k * DAY))
+/** FOLLOWUP / OTHERS 的跟进日：今天起第 3 天（马来西亚日历）。和服务端一样，不让选 */
+export function followDay(now: number): string {
+  return mytDate(now + 3 * DAY)
 }
 
 export function telHref(phone: string): string {
@@ -167,18 +177,33 @@ export function apptAtMs(date: string, time: string): number | null {
   return Number.isFinite(t) ? t : null
 }
 
+/** 点 APPT 时先填好的日期时间：马来西亚时间，现在往后凑到下一个整 15 分钟 */
+export function apptDefault(now: number): { date: string; time: string } {
+  const step = 15 * 60_000
+  const iso = new Date(Math.ceil((now + 1) / step) * step + MYT).toISOString()
+  return { date: iso.slice(0, 10), time: iso.slice(11, 16) }
+}
+
+/** 「拿到」时间：MM-DD HH:mm（马来西亚时间） */
+export function takenText(ms: number): string {
+  return new Date(ms + MYT).toISOString().slice(5, 16).replace('T', ' ')
+}
+
 /** 短代码 → 人话 */
 export function salesErrorText(code: string): string {
   const zh: Record<string, string> = {
     taken: '被抢走了',
-    full: '你手上已经有 5 个，先处理或放回',
+    full: '你手上已经有 15 个，先报结果或放回',
+    empty: '池子里没有能给你的号码了',
+    locked: '已经有其他 agent 约到了，不能再更新',
     'not-seated': '要先坐下',
     'leader-no-seat': '领导只管，不坐椅子',
     'not-member': '你已经不是这间办公室的成员',
+    expired: '这个 link 已经过期，请找组长要新的',
+    'bad-link': '这个 link 不对，请找组长要新的',
+    'bad-expiry': '期限要在今天之后、90 天之内',
     'bad-code': '这个 code 不对',
     'need-name': '要填一个名字',
-    'need-date': '要选一个跟进日期',
-    'date-too-far': '跟进日期太远了，最多 4 天内',
     'need-time': '要填一个还没过去的约见时间',
     'need-note': 'OTHERS 要写一句备注',
     'bad-result': '这个结果不对',
@@ -197,14 +222,17 @@ export function salesErrorText(code: string): string {
   }
   const en: Record<string, string> = {
     taken: 'Someone got it first',
-    full: 'You already hold 5. Deal with one or put it back.',
+    full: 'You already hold 15. Record a result or put one back.',
+    empty: 'No numbers left in the pool for you',
+    locked: 'Another agent already booked an appointment. You cannot update it.',
     'not-seated': 'Sit down first',
     'leader-no-seat': 'Leaders manage, they do not take a seat',
     'not-member': 'You are no longer a member of this office',
+    expired: 'This link has expired. Ask your leader for a new one.',
+    'bad-link': 'This link is not valid. Ask your leader for a new one.',
+    'bad-expiry': 'The end date must be after today and within 90 days',
     'bad-code': 'That code is wrong',
     'need-name': 'Enter a name',
-    'need-date': 'Pick a follow-up date',
-    'date-too-far': 'Follow-up date is too far (4 days max)',
     'need-time': 'Enter an appointment time in the future',
     'need-note': 'OTHERS needs a note',
     'bad-result': 'Not a valid result',
@@ -285,8 +313,103 @@ export function leaderSeats(
   }))
 }
 
-/** 池子里新出现的线索（上一轮没有的）；第一轮（prev = null）不算新 */
-export function newPoolIds(prev: Set<string> | null, pool: PoolItem[]): string[] {
-  if (!prev) return []
-  return pool.filter((p) => !prev.has(p.id)).map((p) => p.id)
+/** 池子里的数变多了（来了新顾客）；第一轮（prev = null）不算 */
+export function poolGrew(prev: number | null, now: number): boolean {
+  return prev !== null && now > prev
+}
+
+/** 状态的人话 */
+export function statusLabel(s: MineStatus): string {
+  if (s === 'held') return pick('在我手上', 'With me')
+  if (s === 'back') return pick('已回池，可继续跟进', 'Back in pool, you can still follow up')
+  return pick('已有其他 agent 约到了', 'Another agent booked it')
+}
+
+/** 下载用的表：第一行表头，一条一行（号码只在坐着的时候有） */
+export function exportRows(items: MineItem[]): string[][] {
+  const head = [
+    pick('名字', 'Name'),
+    pick('电话', 'Phone'),
+    pick('项目', 'Project'),
+    pick('结果', 'Result'),
+    pick('跟进日期', 'Follow-up date'),
+    pick('约见时间', 'Appointment'),
+    pick('状态', 'Status'),
+  ]
+  const appt = (ms: number | null) =>
+    ms === null
+      ? ''
+      : new Date(ms + MYT).toISOString().slice(0, 16).replace('T', ' ')
+  return [
+    head,
+    ...items.map((m) => [
+      m.name ?? '',
+      m.phone ?? '',
+      m.project,
+      m.result ? resultLabel(m.result) : '',
+      m.followOn ?? '',
+      appt(m.apptAt),
+      statusLabel(m.status),
+    ]),
+  ]
+}
+
+/** 下载的文件名：leads-2026-12-04.xlsx（一条的：带上名字） */
+export function exportFileName(now: number, one?: MineItem): string {
+  const day = mytDate(now)
+  if (!one) return `leads-${day}.xlsx`
+  const who = (one.name || one.project || 'lead').replace(/[\/:*?"<>|\s]+/g, '_').slice(0, 30)
+  return `lead-${who}-${day}.xlsx`
+}
+
+/* ------------------------------------------------------------------ *
+ * Part time：组长发的临时 link（<app>/#/pt/<token>），点开就登录
+ * ------------------------------------------------------------------ */
+
+/** 地址里的 part time link → token；不是 → null */
+export function ptTokenOf(hash: string): string | null {
+  const m = /^#\/?pt\/([A-Za-z0-9_-]{20,100})\/?$/.exec(hash)
+  return m ? m[1] : null
+}
+
+/** 组长要发出去的那条 link（跟着现在这个 App 的地址走） */
+export function ptLinkUrl(token: string, href: string): string {
+  const u = new URL(href)
+  u.hash = `/pt/${token}`
+  u.search = ''
+  return u.toString()
+}
+
+/** 登录的这个人是不是 part time：是 → 他那间办公室的 id */
+export function ptOfficeOf(user: { app_metadata?: Record<string, unknown> } | null | undefined): string | null {
+  const v = user?.app_metadata?.sales_parttime
+  return typeof v === 'string' && v ? v : null
+}
+
+/** 期限的选项：今天结束（马来西亚时间 23:59）/ 3 天 / 7 天 / 30 天，都是到那天的 23:59 */
+export function ptExpiryChoices(now: number): { key: string; days: number; at: number }[] {
+  return [0, 3, 7, 30].map((days) => ({ key: String(days), days, at: endOfMytDay(now + days * DAY) }))
+}
+
+/** 选的日期（YYYY-MM-DD，马来西亚）那一天的 23:59:59 → 毫秒；不是日期 → null */
+export function ptExpiryOfDate(date: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
+  const t = Date.parse(`${date}T23:59:59+08:00`)
+  return Number.isFinite(t) ? t : null
+}
+
+function endOfMytDay(ms: number): number {
+  return Date.parse(`${mytDate(ms)}T23:59:59+08:00`)
+}
+
+/** 点 link 登录：把 token 换成登录，装进 supabase。错 → SalesError（bad-link / expired / network …） */
+export async function ptLogin(token: string): Promise<string> {
+  if (!supabase) throw new SalesError('offline')
+  const { data, error } = await supabase.functions.invoke('sales-pt', { body: { token } })
+  if (error) throw new SalesError(await errorCodeOf(error))
+  const d = data as { officeId?: string; access_token?: string; refresh_token?: string } | null
+  if (!d?.officeId || !d.access_token || !d.refresh_token) throw new SalesError('server')
+  const { error: e } = await supabase.auth.setSession({ access_token: d.access_token, refresh_token: d.refresh_token })
+  if (e) throw new SalesError('server')
+  return d.officeId
 }

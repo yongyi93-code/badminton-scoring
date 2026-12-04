@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNav, useRoute, TAB_ROUTES } from '@/store/useNav'
 import { Home } from '@/screens/Home'
 import { Sessions } from '@/screens/Sessions'
@@ -31,6 +31,8 @@ import { Offices } from '@/screens/Offices'
 import { SalesRoom } from '@/screens/SalesRoom'
 import { SalesLeader } from '@/screens/SalesLeader'
 import { useSalesLeaderLink } from '@/lib/salesLink'
+import { ptOfficeOf } from '@/lib/sales'
+import { PartTimeLogin, pendingPtToken } from '@/screens/PartTime'
 import { setRoute } from '@/lib/errorlog'
 import { TabBar } from '@/components/TabBar'
 import { ProgressProvider } from '@/store/progress'
@@ -118,6 +120,16 @@ export default function App() {
    * 底下横一条导航条，正好是让人半路点走的邀请。
    */
   const tabBar = (TAB_ROUTES as readonly string[]).includes(route.name)
+
+  /*
+   * Part time（组长发临时 link 进来的）：点 link 先换登录；登录之后整个 App
+   * 只有他那间办公室的销售部 —— 不用进球群，别的地方也去不了。
+   */
+  const [ptToken, setPtToken] = useState(pendingPtToken)
+  const ptDone = useCallback(() => setPtToken(null), [])
+  const ptOffice = ptOfficeOf(useAuth().session?.user)
+  if (ptToken) return <PartTimeLogin token={ptToken} onDone={ptDone} />
+  if (ptOffice) return <SalesRoom officeId={ptOffice} standalone />
 
   return (
     <ProgressProvider>

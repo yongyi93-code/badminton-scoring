@@ -95,6 +95,58 @@ describe('036-sales.sql', () => {
     expect(b).toMatch(/'claim'/)
   })
 
+  it('sales_claim_next：先拿锁再数（不算分配的、不算约到的），没人拿过的先、新的先，跳过别人锁着的，记下拿过', () => {
+    const b = bodies.sales_claim_next
+    const lock = b.indexOf("pg_advisory_xact_lock(hashtext('sales:'")
+    expect(lock).toBeGreaterThanOrEqual(0)
+    expect(b.indexOf('count(*)')).toBeGreaterThan(lock)
+    expect(b).toMatch(/assigned = false\s+and result is distinct from 'appt'/)
+    expect(b).toMatch(/>= p_max/)
+    expect(b).toContain('order by l.ever_claimed asc, l.received_at desc')
+    expect(b).toContain('for update skip locked')
+    expect(b).toContain('not exists (select 1 from public.sales_lead_agents a where a.lead_id = l.id and a.uid = p_uid)')
+    expect(b).toContain('ever_claimed = true')
+    expect(b).toContain('insert into public.sales_lead_agents')
+    expect(b).toContain("'empty'")
+    expect(b).toContain("'claim'")
+  })
+
+  it('part time：成员带 parttime / expires_at；link 只存哈希，客户端碰不到', () => {
+    const all = statements.join(' ')
+    expect(all).toContain('alter table public.office_members add column if not exists parttime boolean not null default false')
+    expect(all).toContain('alter table public.office_members add column if not exists expires_at timestamptz')
+    expect(tableSql('sales_pt_links')).toContain('token_hash text primary key')
+    expect(tableSql('sales_pt_links')).not.toMatch(/\btoken text/)
+    expect(statements).toContain('revoke all on public.sales_pt_links from anon, authenticated')
+  })
+
+  it('sales_lead_agents：每人每条一行，客户端碰不到', () => {
+    expect(tableSql('sales_lead_agents')).toContain('primary key (lead_id, uid)')
+    expect(tableSql('sales_lead_agents')).toContain('references public.sales_leads (id) on delete cascade')
+    expect(statements).toContain('revoke all on public.sales_lead_agents from anon, authenticated')
+    expect(statements.join(' ')).toContain(
+      'alter table public.sales_leads add column if not exists ever_claimed boolean not null default false',
+    )
+  })
+
+  it('走来走去的频道：只有组长和没移除、没过期的成员，只放行广播', () => {
+    const b = bodies.sales_walk_ok
+    expect(b).toContain("p_topic like 'sales-walk:%'")
+    expect(b).toContain('auth.uid() is not null')
+    expect(b).toContain('o.owner_uid = auth.uid()')
+    expect(b).toContain('m.removed_at is null')
+    expect(b).toContain('m.expires_at is null or m.expires_at > now()')
+    expect(b).toContain('substr(p_topic, 12)')
+    expect('sales-walk:'.length + 1).toBe(12)
+    const pol = statements.filter((st) => st.startsWith('create policy') && st.includes('on realtime.messages'))
+    expect(pol).toHaveLength(2)
+    for (const p of pol) {
+      expect(p).toContain('to authenticated')
+      expect(p).toContain("realtime.messages.extension = 'broadcast' and public.sales_walk_ok(realtime.topic())")
+    }
+    expect(statements).toContain('revoke all on function public.sales_walk_ok(text) from anon')
+  })
+
   it('sales_sit：先删旧座位、再插入，撞唯一键返回 taken', () => {
     const b = bodies.sales_sit
     const del = b.indexOf('delete from public.sales_seats')
@@ -115,6 +167,7 @@ describe('036-sales.sql', () => {
   it('函数都是 security definer、固定 search_path、签名对得上 revoke/grant', () => {
     const sigs: Record<string, string> = {
       sales_claim: 'uuid, text, uuid, integer',
+      sales_claim_next: 'uuid, text, integer',
       sales_sit: 'uuid, text, integer',
       sales_stand: 'uuid, text',
     }

@@ -278,7 +278,7 @@ describe('tick: purge details', () => {
 
   it('purged leads go to the bin, held ones too (holder kept for the export)', async () => {
     await seedLead('p', { last_touch: iso(T0 - 91 * DAY) })
-    await seedLead('h', { last_touch: iso(T0 - 91 * DAY), state: 'held', holder: BOB, claimed_at: iso(T0 - 91 * DAY), result: 'others', result_at: iso(T0 - 91 * DAY) })
+    await seedLead('h', { last_touch: iso(T0 - 91 * DAY), state: 'held', holder: BOB, claimed_at: iso(T0 - 91 * DAY), result: 'appt', result_at: iso(T0 - 91 * DAY), appt_at: iso(T0 - 90 * DAY) })
     await tick()
     expect(leads().find((l) => l.id === 'p')).toMatchObject({ purged: true, state: 'bin' })
     expect(leads().find((l) => l.id === 'h')).toMatchObject({ purged: true, state: 'bin', holder: BOB, phone_enc: null })
@@ -331,6 +331,23 @@ describe('tick: reminders', () => {
     vi.setSystemTime(T0 + DAY) /* 第二天：又推一次 */
     await tick()
     expect(fake.pushed).toHaveLength(2)
+  })
+
+  it('back in the pool: the agent who took it still gets the follow-up; not once someone else booked it', async () => {
+    const CAROL = '00000000-0000-4000-8000-00000000000c'
+    await seedLead('b1')
+    await seedLead('b2', { state: 'held', holder: CAROL, claimed_at: iso(T0), result: 'appt', result_at: iso(T0), appt_at: iso(T0 + 5 * DAY) })
+    fake.db.sales_lead_agents = [
+      { lead_id: 'b1', uid: BOB, office_id: OFFICE, result: 'followup', result_at: iso(T0 - DAY), follow_on: '2026-12-02', appt_at: null },
+      { lead_id: 'b2', uid: BOB, office_id: OFFICE, result: 'followup', result_at: iso(T0 - DAY), follow_on: '2026-12-02', appt_at: null },
+    ]
+    sub(BOB, 'ep-bob')
+    await tick()
+    expect(fake.pushed).toHaveLength(1)
+    const remind = fake.db.sales_events.filter((e) => e.kind === 'remind')
+    expect(remind).toEqual([expect.objectContaining({ lead_id: 'b1', uid: BOB, note: 'followup' })])
+    await tick()
+    expect(fake.pushed).toHaveLength(1)
   })
 
   it('a lead with no subscriptions is recorded so it is not retried', async () => {

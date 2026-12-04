@@ -4,22 +4,17 @@ import {
   ageText,
   agoText,
   apptAtMs,
-  followOnChoices,
+  followDay,
   resultLabel,
   salesErrorText,
   telHref,
 } from '@/lib/sales'
 
 describe('sales client helpers', () => {
-  it('followOnChoices: today and the next 4 dates in MYT (same range the server accepts)', () => {
-    const now = new Date('2026-12-02T23:30:00+08:00').getTime()
-    expect(followOnChoices(now)).toEqual(['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'])
-  })
-
-  it('followOnChoices: uses the MYT day, not the UTC day', () => {
+  it('followDay: always the 3rd day from today in MYT (same as the server)', () => {
+    expect(followDay(new Date('2026-12-02T23:30:00+08:00').getTime())).toBe('2026-12-05')
     /* 00:30 MYT on the 3rd is still the 2nd in UTC */
-    const now = new Date('2026-12-03T00:30:00+08:00').getTime()
-    expect(followOnChoices(now)[0]).toBe('2026-12-03')
+    expect(followDay(new Date('2026-12-03T00:30:00+08:00').getTime())).toBe('2026-12-06')
   })
 
   it('ageText (Chinese UI)', () => {
@@ -66,7 +61,9 @@ describe('sales client helpers', () => {
 
   it('error codes read in Chinese', () => {
     expect(salesErrorText('taken')).toBe('被抢走了')
-    expect(salesErrorText('full')).toBe('你手上已经有 5 个，先处理或放回')
+    expect(salesErrorText('full')).toBe('你手上已经有 15 个，先报结果或放回')
+    expect(salesErrorText('empty')).toBe('池子里没有能给你的号码了')
+    expect(salesErrorText('locked')).toBe('已经有其他 agent 约到了，不能再更新')
     expect(salesErrorText('not-seated')).toBe('要先坐下')
     expect(salesErrorText('leader-no-seat')).toBe('领导只管，不坐椅子')
     expect(salesErrorText('not-member')).toBe('你已经不是这间办公室的成员')
@@ -122,14 +119,121 @@ describe('final fix wave helpers', () => {
     ])
   })
 
-  it('newPoolIds: nothing on the first poll, then only new ids', async () => {
-    const { newPoolIds } = await import('@/lib/sales')
-    const pool = [
-      { id: 'a', project: '', ageMin: 0 },
-      { id: 'b', project: '', ageMin: 0 },
-    ]
-    expect(newPoolIds(null, pool)).toEqual([])
-    expect(newPoolIds(new Set(['a']), pool)).toEqual(['b'])
-    expect(newPoolIds(new Set(['a', 'b']), pool)).toEqual([])
+  it('poolGrew: silent on the first poll, then only when the count goes up', async () => {
+    const { poolGrew } = await import('@/lib/sales')
+    expect(poolGrew(null, 3)).toBe(false)
+    expect(poolGrew(2, 3)).toBe(true)
+    expect(poolGrew(3, 3)).toBe(false)
+    expect(poolGrew(3, 1)).toBe(false)
+  })
+})
+
+import { exportFileName, exportRows, type MineItem } from '@/lib/sales'
+import { crc32, xlsxBytes } from '@/lib/xlsx'
+describe('Excel download', () => {
+  const item = (over: Partial<MineItem> = {}): MineItem => ({
+    id: 'a',
+    project: 'Tower A',
+    status: 'held',
+    until: null,
+    result: 'followup',
+    followOn: '2026-12-05',
+    apptAt: null,
+    name: 'Ali',
+    phone: '0123456789',
+    ...over,
+  })
+
+  it('rows: header first, phone kept as text, appointment in MYT', () => {
+    const rows = exportRows([item(), item({ id: 'b', result: 'appt', followOn: null, apptAt: Date.parse('2026-12-04T07:30:00Z'), status: 'locked' })])
+    expect(rows[0]).toEqual(['名字', '电话', '项目', '结果', '跟进日期', '约见时间', '状态'])
+    expect(rows[1]).toEqual(['Ali', '0123456789', 'Tower A', 'FOLLOWUP', '2026-12-05', '', '在我手上'])
+    expect(rows[2][5]).toBe('2026-12-04 15:30')
+    expect(rows[2][6]).toBe('已有其他 agent 约到了')
+  })
+
+  it('file names: one lead carries its name; all is by date', () => {
+    const now = Date.parse('2026-12-03T20:00:00Z') // 12-04 in MYT
+    expect(exportFileName(now)).toBe('leads-2026-12-04.xlsx')
+    expect(exportFileName(now, item({ name: 'Ali bin Abu' }))).toBe('lead-Ali_bin_Abu-2026-12-04.xlsx')
+  })
+
+  it('crc32 matches the standard check value', () => {
+    expect(crc32(new TextEncoder().encode('123456789'))).toBe(0xcbf43926)
+  })
+
+  it('xlsx: a valid zip with the five parts, text cells escaped, leading 0 kept', () => {
+    const bytes = xlsxBytes([['Name', 'Phone'], ['A&B <x>', '0123456789']])
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    expect(view.getUint32(0, true)).toBe(0x04034b50)
+    /* 读回每一个文件：名字、大小、CRC 都对得上 */
+    const files: Record<string, string> = {}
+    let at = 0
+    while (view.getUint32(at, true) === 0x04034b50) {
+      const size = view.getUint32(at + 18, true)
+      const nameLen = view.getUint16(at + 26, true)
+      const name = new TextDecoder().decode(bytes.subarray(at + 30, at + 30 + nameLen))
+      const data = bytes.subarray(at + 30 + nameLen, at + 30 + nameLen + size)
+      expect(crc32(data)).toBe(view.getUint32(at + 14, true))
+      files[name] = new TextDecoder().decode(data)
+      at += 30 + nameLen + size
+    }
+    expect(Object.keys(files).sort()).toEqual([
+      '[Content_Types].xml',
+      '_rels/.rels',
+      'xl/_rels/workbook.xml.rels',
+      'xl/workbook.xml',
+      'xl/worksheets/sheet1.xml',
+    ])
+    const sheet = files['xl/worksheets/sheet1.xml']
+    expect(sheet).toContain('A&amp;B &lt;x&gt;')
+    expect(sheet).toContain('<c r="B2" t="inlineStr"><is><t xml:space="preserve">0123456789</t></is></c>')
+    /* 中央目录的结尾记录在最后 22 个字节 */
+    expect(view.getUint32(bytes.length - 22, true)).toBe(0x06054b50)
+    expect(view.getUint16(bytes.length - 22 + 10, true)).toBe(5)
+  })
+})
+
+import { ptExpiryChoices, ptExpiryOfDate, ptLinkUrl, ptOfficeOf, ptTokenOf } from '@/lib/sales'
+describe('part time link', () => {
+  const tok = 'Ab_-0123456789abcdefghijklmnopqrstuvwxyzABCD'
+  it('reads the token from #/pt/<token> only', () => {
+    expect(ptTokenOf(`#/pt/${tok}`)).toBe(tok)
+    expect(ptTokenOf(`#pt/${tok}/`)).toBe(tok)
+    expect(ptTokenOf('#/pt/short')).toBeNull()
+    expect(ptTokenOf(`#/sales-leader`)).toBeNull()
+    expect(ptTokenOf(`#/pt/${tok}?x=1`)).toBeNull()
+  })
+  it('builds the link from the app address, dropping any query', () => {
+    expect(ptLinkUrl(tok, 'https://app.example/rally/?_v=3#/sales-leader')).toBe(`https://app.example/rally/#/pt/${tok}`)
+  })
+  it('knows a part timer by app_metadata only', () => {
+    expect(ptOfficeOf({ app_metadata: { sales_parttime: 'office-a' } })).toBe('office-a')
+    expect(ptOfficeOf({ app_metadata: {} })).toBeNull()
+    expect(ptOfficeOf(null)).toBeNull()
+  })
+  it('expiry: end of the MYT day, today / 3 / 7 / 30 days, or a picked date', () => {
+    const now = new Date('2026-12-04T23:30:00+08:00').getTime()
+    const c = ptExpiryChoices(now)
+    expect(c.map((x) => x.days)).toEqual([0, 3, 7, 30])
+    expect(c[0].at).toBe(new Date('2026-12-04T23:59:59+08:00').getTime())
+    expect(c[1].at).toBe(new Date('2026-12-07T23:59:59+08:00').getTime())
+    expect(ptExpiryOfDate('2026-12-10')).toBe(new Date('2026-12-10T23:59:59+08:00').getTime())
+    expect(ptExpiryOfDate('')).toBeNull()
+  })
+})
+
+import { apptDefault, takenText } from '@/lib/sales'
+
+describe('APPT default and taken time (Malaysia time)', () => {
+  it('APPT starts at the next quarter hour from now', () => {
+    /* 2026-12-04 14:33 MYT = 06:33Z */
+    expect(apptDefault(Date.parse('2026-12-04T06:33:10Z'))).toEqual({ date: '2026-12-04', time: '14:45' })
+    expect(apptDefault(Date.parse('2026-12-04T06:45:00Z'))).toEqual({ date: '2026-12-04', time: '15:00' })
+    /* 23:55 MYT rolls to the next day */
+    expect(apptDefault(Date.parse('2026-12-04T15:55:00Z'))).toEqual({ date: '2026-12-05', time: '00:00' })
+  })
+  it('taken time reads MM-DD HH:mm', () => {
+    expect(takenText(Date.parse('2026-12-04T06:33:10Z'))).toBe('12-04 14:33')
   })
 })

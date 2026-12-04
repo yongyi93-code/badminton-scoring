@@ -15,7 +15,7 @@
  * ------------------------------------------------------------------ */
 
 import type { Admin } from './admin.ts'
-import { type Lead, seatExpired, sweepLead } from './sales.ts'
+import { type Lead, releasePatch, seatExpired, sweepLead } from './sales.ts'
 
 export type LeadRow = {
   id: string
@@ -102,6 +102,8 @@ export async function sweepOffice(
     admin.from('sales_leads').select('*').eq('office_id', officeId).eq('state', 'held').eq('purged', false),
   ])
   if (seatsRes.error) throw new Error(`读座位失败：${seatsRes.error.message}`)
+  /* part time 的 link 到期：先移出（站起来、线索回池、停帐号），下面就不用再管他的座位 */
+  await expirePartTimers(admin, officeId, now)
   if (officeRes.error) throw new Error(`读办公室失败：${officeRes.error.message}`)
   if (heldRes.error) throw new Error(`读线索失败：${heldRes.error.message}`)
 
@@ -116,7 +118,7 @@ export async function sweepOffice(
     if (error) throw new Error(`sales_stand 失败：${error.message}`)
   }
 
-  /* 组长自己手上的线索不按「2 小时没报结果」收（sweepLead 的 leaderUid） */
+  /* 组长自己手上的线索不按「30 分钟没报结果」收（sweepLead 的 leaderUid） */
   const leaderUid = ((officeRes.data as { owner_uid?: string | null } | null)?.owner_uid ?? null) as string | null
 
   for (const r of (heldRes.data ?? []) as LeadRow[]) {
@@ -143,5 +145,86 @@ export async function sweepOffice(
       .from('sales_events')
       .insert({ office_id: officeId, lead_id: r.id, uid: old.holder, kind: hit.event, result: old.result })
     if (eErr) throw new Error(`记事件失败：${eErr.message}`)
+  }
+}
+
+/**
+ * 把一个人移出办公室：记 removed_at、站起来、手上的线索全部放回池（每条记一条 event）。
+ * 组长「移出」、组长停掉 part time、part time 的 link 到期，都走这里。
+ * 已经移出过的不再做一次（返回 false）。
+ */
+export async function dropMember(
+  admin: Admin,
+  officeId: string,
+  uid: string,
+  now: number,
+  why: 'removed' | 'expired',
+): Promise<boolean> {
+  const { data: changed, error } = await admin
+    .from('office_members')
+    .update({ removed_at: iso(now) })
+    .eq('office_id', officeId)
+    .eq('uid', uid)
+    .is('removed_at', null)
+    .select('uid')
+  if (error) throw new Error(`移出成员失败：${error.message}`)
+  if (!changed || (changed as unknown[]).length === 0) return false
+
+  const { data: seat, error: sErr } = await admin.from('sales_seats').select('office_id').eq('uid', uid).maybeSingle()
+  if (sErr) throw new Error(`读座位失败：${sErr.message}`)
+  if ((seat as { office_id?: string } | null)?.office_id === officeId) {
+    const { error: e } = await admin.rpc('sales_stand', { p_uid: uid, p_reason: why })
+    if (e) throw new Error(`sales_stand 失败：${e.message}`)
+  }
+
+  const { data: held, error: hErr } = await admin
+    .from('sales_leads')
+    .select('id')
+    .eq('office_id', officeId)
+    .eq('holder', uid)
+    .eq('state', 'held')
+  if (hErr) throw new Error(`读线索失败：${hErr.message}`)
+  for (const l of (held ?? []) as { id: string }[]) {
+    const { data: moved, error: uErr } = await admin
+      .from('sales_leads')
+      .update(patchToRow({ ...releasePatch(), lastTouch: now }))
+      .eq('id', l.id)
+      .eq('state', 'held')
+      .eq('holder', uid)
+      .select('id')
+    if (uErr) throw new Error(`放回池失败：${uErr.message}`)
+    if (!moved || (moved as unknown[]).length === 0) continue
+    const { error: eErr } = await admin
+      .from('sales_events')
+      .insert({ office_id: officeId, lead_id: l.id, uid, kind: why === 'expired' ? 'expired_member' : 'removed_member', at: iso(now) })
+    if (eErr) throw new Error(`记事件失败：${eErr.message}`)
+  }
+  return true
+}
+
+/**
+ * part time 的帐号停掉：登录不了，已经拿到的令牌刷新也不行（auth 层的 ban）。
+ * 帐号本来就是系统替他开的，只用在这间办公室。
+ */
+export async function banUser(admin: Admin, uid: string): Promise<void> {
+  const { error } = await admin.auth.admin.updateUserById(uid, { ban_duration: '876000h' })
+  if (error) throw new Error(`停用帐号失败：${error.message}`)
+}
+
+/** 这间办公室里 link 已经到期、还没移出的 part time：移出 + 停帐号 */
+export async function expirePartTimers(admin: Admin, officeId: string, now: number): Promise<void> {
+  const { data, error } = await admin
+    .from('office_members')
+    .select('uid')
+    .eq('office_id', officeId)
+    .eq('parttime', true)
+    .is('removed_at', null)
+    .lte('expires_at', iso(now))
+  if (error) throw new Error(`读成员失败：${error.message}`)
+  for (const m of (data ?? []) as { uid: string }[]) {
+    if (await dropMember(admin, officeId, m.uid, now, 'expired')) {
+      await banUser(admin, m.uid)
+      console.log('part time 到期:', officeId, m.uid)
+    }
   }
 }

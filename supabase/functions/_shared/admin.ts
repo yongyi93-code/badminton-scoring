@@ -69,6 +69,7 @@ function candidateKeys(): { name: string; key: string }[] {
 }
 
 let cached: ReturnType<typeof createClient> | null = null
+let cachedKey = ''
 
 export async function getAdmin() {
   if (cached) return cached
@@ -86,6 +87,7 @@ export async function getAdmin() {
     if (!error) {
       console.log('用的钥匙:', c.name)
       cached = client
+      cachedKey = c.key
       return client
     }
     tried.push(`${c.name} → ${error.message}`)
@@ -230,4 +232,25 @@ export async function logError(
     fingerprint: fingerprint.slice(0, 64),
   })
   if (error) console.error('errors 也没写进去:', error.message)
+}
+
+/**
+ * 替一个帐号拿一份登录（part time 点 link 用）：admin 生成一条 magic link 但不寄出，
+ * 马上自己验掉，拿到 access / refresh token 交给他的手机。
+ *
+ * 验 link 用另一个不存会话的 client：在 admin 那个 client 上验，它自己就变成那个人了，
+ * 之后的读写全都带着他的身份。
+ */
+export async function sessionFor(
+  admin: Admin,
+  email: string,
+): Promise<{ access_token: string; refresh_token: string }> {
+  const { data, error } = await admin.auth.admin.generateLink({ type: 'magiclink', email })
+  const hashed = (data as { properties?: { hashed_token?: string } } | null)?.properties?.hashed_token
+  if (error || !hashed) throw new Error(`生成登录失败：${error?.message ?? '没有 hashed_token'}`)
+  const once = createClient(SUPABASE_URL, cachedKey, { auth: { persistSession: false, autoRefreshToken: false } })
+  const v = await once.auth.verifyOtp({ type: 'magiclink', token_hash: hashed })
+  const session = v.data?.session
+  if (v.error || !session) throw new Error(`验登录失败：${v.error?.message ?? '没有 session'}`)
+  return { access_token: session.access_token, refresh_token: session.refresh_token }
 }

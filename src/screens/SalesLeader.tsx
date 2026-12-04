@@ -13,8 +13,12 @@ import {
   salesCall,
   salesErrorText,
   telHref,
+  ptExpiryChoices,
+  ptExpiryOfDate,
+  ptLinkUrl,
   type LeaderData,
   type LeaderLead,
+  type LeaderMember,
 } from '@/lib/sales'
 import { useVisiblePoll } from '@/lib/useVisiblePoll'
 
@@ -96,7 +100,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
   }
 
   const leads = (data?.leads ?? []).filter((l) => l.state === filter)
-  const agents = (data?.members ?? []).filter((m) => !m.removed)
+  const agents = (data?.members ?? []).filter((m) => !m.removed && !m.parttime)
   const options = assignOptions(data?.members ?? [], session?.user.id ?? null, t('我自己', 'Myself'))
   const leadName = (id: string) => {
     const l = data?.leads.find((x) => x.id === id)
@@ -113,7 +117,21 @@ export function SalesLeader({ officeId }: { officeId: string }) {
         ) : (
           <>
             <SectionTitle>{t('现在坐着的', 'Seated now')}</SectionTitle>
-            <SalesStage seats={stageSeats} scene={data.scene ?? null} legacyFull={data.legacyFull === true} />
+            <SalesStage
+              seats={stageSeats}
+              scene={data.scene ?? null}
+              legacyFull={data.legacyFull === true}
+              /* 组长只看：大家在办公室里走来走去也看得到 */
+              walk={{
+                officeId,
+                me: session?.user.id ? { id: session.user.id, name: '' } : null,
+                active: false,
+                startSeat: null,
+                freeSeats: [],
+                onSit: () => {},
+                onExit: () => {},
+              }}
+            />
 
             <SectionTitle>{t('顾客', 'Leads')}</SectionTitle>
             <Segmented<Filter>
@@ -148,7 +166,7 @@ export function SalesLeader({ officeId }: { officeId: string }) {
               onAdd={(f) => act('add', f, () => setMsg(t('已加入池子', 'Added to the pool')))}
             />
 
-            <SectionTitle>{t('成员', 'Members')}</SectionTitle>
+            <SectionTitle>{t('成员（full time）', 'Members (full time)')}</SectionTitle>
             <Card className="space-y-2">
               {agents.length === 0 && <p className="text-ink-500 text-sm">{t('还没有人加入', 'Nobody has joined')}</p>}
               {agents.map((m) => (
@@ -171,6 +189,8 @@ export function SalesLeader({ officeId }: { officeId: string }) {
                 </div>
               ))}
             </Card>
+
+            <PartTimeSection members={data.members} busy={busy} act={act} onCopy={(x) => void copy(x)} />
 
             <SectionTitle>{t('加入 code', 'Join code')}</SectionTitle>
             <Card className="space-y-3">
@@ -319,6 +339,157 @@ function AddForm({ busy, onAdd }: { busy: boolean; onAdd: (f: { name: string; ph
         >
           {t('加入池子', 'Add to pool')}
         </Button>
+      </Card>
+    </>
+  )
+}
+
+/* ------------------------------------------------------------------ *
+ * Part time：组长开临时 link（名字 + 期限），发给他；点开就登录，到期就停
+ * ------------------------------------------------------------------ */
+
+type ExpiryPick = '0' | '3' | '7' | '30' | 'date'
+
+const mytDay = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
+
+function PartTimeSection({
+  members,
+  busy,
+  act,
+  onCopy,
+}: {
+  members: LeaderMember[]
+  busy: boolean
+  act: (action: string, body: object, after?: (r: unknown) => void) => Promise<boolean>
+  onCopy: (text: string) => void
+}) {
+  const t = useT()
+  const [name, setName] = useState('')
+  const [pick, setPick] = useState<ExpiryPick>('0')
+  const [date, setDate] = useState('')
+  /* 新 link 只显示这一次 —— 库里只有哈希 */
+  const [made, setMade] = useState<{ name: string; url: string; until: number } | null>(null)
+  const choices = ptExpiryChoices(Date.now())
+  const until = pick === 'date' ? ptExpiryOfDate(date) : (choices.find((c) => c.key === pick)?.at ?? null)
+  const list = members.filter((m) => m.parttime)
+
+  const show = (who: string, r: unknown) => {
+    const x = r as { token?: string; expiresAt?: number }
+    if (x.token) setMade({ name: who, url: ptLinkUrl(x.token, window.location.href), until: x.expiresAt ?? 0 })
+  }
+
+  async function share(url: string, who: string) {
+    const text = t(`${who}，点这个 link 进销售部：`, `${who}, open this link to join the sales room:`)
+    if (navigator.share) {
+      try {
+        await navigator.share({ text, url })
+        return
+      } catch {
+        /* 取消了，或者不支持：退回复制 */
+      }
+    }
+    onCopy(url)
+  }
+
+  return (
+    <>
+      <SectionTitle>{t('Part time', 'Part time')}</SectionTitle>
+      <Card className="space-y-3">
+        <p className="text-ink-500 text-sm">
+          {t('不用注册：开一条临时 link 发给他，点开就进销售部；到期就进不来，他手上的号码回池。', 'No sign-up: send them a temporary link that opens the sales room. When it ends they cannot get in and their numbers go back to the pool.')}
+        </p>
+        <Field label={t('名字', 'Name')}>
+          <input className={inputClass} value={name} maxLength={40} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Segmented<ExpiryPick>
+          value={pick}
+          onChange={setPick}
+          options={[
+            { value: '0', label: t('今天', 'Today') },
+            { value: '3', label: t('3 天', '3 days') },
+            { value: '7', label: t('7 天', '7 days') },
+            { value: '30', label: t('30 天', '30 days') },
+            { value: 'date', label: t('选日期', 'Date') },
+          ]}
+        />
+        {pick === 'date' && (
+          <input
+            type="date"
+            className={inputClass}
+            value={date}
+            min={mytDay(Date.now())}
+            onChange={(e) => setDate(e.target.value)}
+            aria-label={t('到哪天', 'Until')}
+          />
+        )}
+        {until !== null && <p className="text-ink-500 text-sm">{t(`到 ${mytDay(until)} 23:59`, `Until ${mytDay(until)} 23:59`)}</p>}
+        <Button
+          variant="primary"
+          block
+          disabled={busy || !name.trim() || until === null}
+          onClick={() =>
+            void act('ptCreate', { displayName: name.trim(), expiresAt: until }, (r) => {
+              show(name.trim(), r)
+              setName('')
+            })
+          }
+        >
+          {t('开 link', 'Create link')}
+        </Button>
+
+        {made && (
+          <div className="border-line space-y-2 rounded-xl border p-3">
+            <p className="text-sm">
+              {t(`给 ${made.name} 的 link（只显示这一次，到 ${mytDay(made.until)}）`, `Link for ${made.name} (shown once, until ${mytDay(made.until)})`)}
+            </p>
+            <p className="bg-fill break-all rounded-lg p-2 font-mono text-xs">{made.url}</p>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={() => onCopy(made.url)}>
+                {t('复制', 'Copy')}
+              </Button>
+              <Button size="sm" variant="primary" onClick={() => void share(made.url, made.name)}>
+                {t('分享', 'Share')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {list.length > 0 && (
+          <div className="space-y-2">
+            {list.map((m) => (
+              <div key={m.uid} className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate">{m.name}</p>
+                  <p className="text-ink-500 text-sm">
+                    {m.removed
+                      ? t('已停', 'Ended')
+                      : m.expiresAt
+                        ? t(`到 ${mytDay(m.expiresAt)}`, `Until ${mytDay(m.expiresAt)}`)
+                        : ''}
+                  </p>
+                </div>
+                {!m.removed && (
+                  <div className="flex shrink-0 gap-2">
+                    <Button size="sm" disabled={busy} onClick={() => void act('ptLink', { uid: m.uid }, (r) => show(m.name, r))}>
+                      {t('新 link', 'New link')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="dangerSoft"
+                      disabled={busy}
+                      onClick={() => {
+                        if (!window.confirm(t(`现在停掉 ${m.name}？他手上的号码会回池。`, `End ${m.name} now? Their numbers go back to the pool.`))) return
+                        void act('remove', { uid: m.uid })
+                      }}
+                    >
+                      {t('停', 'End')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
     </>
   )

@@ -2,10 +2,13 @@
  * 销售部的纯规则（不碰数据库）：客户线索（lead）怎么认领、什么时候过期、
  * 报了结果之后会变成什么。之后的 Edge Function 直接 import 这个文件。
  *
- *   6 个座位，每人手上最多 5 条。认领后 2 小时内要报结果，不然放回池。
- *   NPU（没人接）45 分钟后放回池；FOLLOWUP（跟进）4 天后放回池，
- *   再报一次 FOLLOWUP 就重新计时；APPT（约了）/ OTHERS（其他）不过期。
+ *   6 个座位，每人手上最多 15 条（池子由系统按顺序发：Meta 新来的先发）。
+ *   拿到后 30 分钟内要报结果，不然放回池。NPU（没人接）马上放回池；
+ *   FOLLOWUP / OTHERS 留在手上，从拿到那一刻起满 3 天就放回池（再报一次也不重新计时）；
+ *   APPT（约了）不过期，而且锁住：别的拿过这条的人不能再报。
  *   NOT INTERESTED：第一次放回池，第二次进垃圾桶（bin）。
+ *   拿过的人（sales_lead_agents）放回池之后照样看得到、可以继续报结果 ——
+ *   只改他自己那一行，不改线索本身；只有 APPT 会把线索拿到自己手上锁住。
  *   座位：15 分钟没动 = idle，2 分钟没心跳 = offline。
  *
  * 和 office.ts 一样不 import 任何东西：vitest 直接载它，Deno 直接部署它。
@@ -13,11 +16,13 @@
  * ------------------------------------------------------------------ */
 
 export const SEATS = 6
-export const MAX_HELD = 5
+export const MAX_HELD = 15
 
-export const CLAIM_MS = 2 * 3600_000
+export const CLAIM_MS = 30 * 60_000
+/** 旧版本留下的、还在手上的 NPU（现在报 NPU 马上回池） */
 export const NPU_MS = 45 * 60_000
-export const FOLLOWUP_MS = 4 * 86400_000
+/** FOLLOWUP / OTHERS 留在手上多久：从拿到那一刻起算，再报不续 */
+export const FOLLOWUP_MS = 3 * 86400_000
 export const IDLE_MS = 15 * 60_000
 export const OFFLINE_MS = 2 * 60_000
 /** 点了号码打电话：座位保留这么久（App 在后台，没有心跳） */
@@ -43,8 +48,8 @@ export type Lead = {
 
 const MYT = 8 * 3600_000
 const DAY = 86400_000
-/** 跟进日期最远是今天起第 4 天 */
-const MAX_FOLLOW_DAYS = 4
+/** FOLLOWUP / OTHERS：跟进日是今天起第 3 天，也留在手上 3 天 */
+export const MAX_FOLLOW_DAYS = 3
 
 /** 马来西亚的日期 YYYY-MM-DD */
 export function mytDate(ms: number): string {
@@ -76,7 +81,7 @@ export function releasePatch(): Partial<Lead> {
 /**
  * 这条线索现在该不该放回池。该 → 要写的 patch + 事件名；不该 → null
  *
- * leaderUid：办公室组长。组长自己手上的线索不受「2 小时没报结果」限制
+ * leaderUid：办公室组长。组长自己手上的线索不受「30 分钟没报结果」限制
  * （老板定的）；报了 NPU / FOLLOWUP 之后的计时照常。
  */
 export function sweepLead(
@@ -96,52 +101,80 @@ export function sweepLead(
   if (l.result === 'npu' && now - l.resultAt >= NPU_MS) {
     return { patch: releasePatch(), event: 'expired_npu' }
   }
-  if (l.result === 'followup' && now - l.resultAt >= FOLLOWUP_MS) {
+  const ends = followupEnds(l)
+  if (ends !== null && now >= ends) {
     return { patch: releasePatch(), event: 'expired_followup' }
   }
   return null
 }
 
-type ResultInput = { note?: string; followOn?: string; apptAt?: number }
-type ResultError = 'need-date' | 'date-too-far' | 'need-time' | 'need-note' | 'not-held'
+/**
+ * 报了 FOLLOWUP / OTHERS、还在手上的：什么时候放回池（不是这两种 → null）。
+ * 从拿到那一刻（claimedAt）起满 3 天，中间再报几次都不续；
+ * 没有 claimedAt 的旧数据才从报结果那一刻算。
+ */
+export function followupEnds(l: Lead): number | null {
+  if (l.result !== 'followup' && l.result !== 'others') return null
+  const from = l.claimedAt ?? l.resultAt
+  return from === null ? null : from + FOLLOWUP_MS
+}
+
+type ResultInput = { note?: string; apptAt?: number }
+type ResultError = 'need-time' | 'need-note' | 'not-held'
+/** 一个人自己那一行（sales_lead_agents）记的：他最近报的结果 */
+export type Mark = { result: Result; resultAt: number; followOn: string | null; apptAt: number | null }
+
+/** FOLLOWUP / OTHERS 的跟进日：今天起第 3 天（马来西亚日历）—— 不让选，固定 3 天 */
+export function followDay(now: number): string {
+  return mytDate(now + MAX_FOLLOW_DAYS * DAY)
+}
 
 /**
- * 报结果。跟进日期：今天（含）到今天起第 4 天（含），按马来西亚日历；
- * 不是日期 / 已经过了 → need-date，太远 → date-too-far。
+ * 只检查报的东西对不对（不管线索在谁手上）。
+ * FOLLOWUP / OTHERS 一样的规矩：跟进日固定是今天起第 3 天（客户端传的日期不看），
+ * 那天提醒；在手上的留 3 天。OTHERS 还要写一句备注。
+ */
+export function checkResult(r: Result, input: ResultInput, now: number): { mark: Mark } | { error: ResultError } {
+  switch (r) {
+    case 'followup':
+      return { mark: { result: r, resultAt: now, followOn: followDay(now), apptAt: null } }
+    case 'appt':
+      if (typeof input.apptAt !== 'number' || !Number.isFinite(input.apptAt)) return { error: 'need-time' }
+      return { mark: { result: r, resultAt: now, followOn: null, apptAt: input.apptAt } }
+    case 'others':
+      if (typeof input.note !== 'string' || !input.note.trim()) return { error: 'need-note' }
+      return { mark: { result: r, resultAt: now, followOn: followDay(now), apptAt: null } }
+    default:
+      return { mark: { result: r, resultAt: now, followOn: null, apptAt: null } }
+  }
+}
+
+/** 已经有人约到了（APPT，在那人手上）：别的拿过的人不能再报 */
+export function isLocked(l: Pick<Lead, 'state' | 'result'>): boolean {
+  return l.state === 'held' && l.result === 'appt'
+}
+
+/**
+ * 持有人报结果 → 线索本身改成什么，加上他自己那一行记什么。
+ * NPU 马上放回池；NOT INTERESTED 第一次放回池、第二次进垃圾桶；
+ * 其他的留在手上（FOLLOWUP / OTHERS 3 天，APPT 一直）。
  */
 export function applyResult(
   l: Lead,
   r: Result,
   input: ResultInput,
   now: number,
-): { patch: Partial<Lead> } | { error: ResultError } {
+): { patch: Partial<Lead>; mark: Mark } | { error: ResultError } {
   if (l.state !== 'held') return { error: 'not-held' }
-  switch (r) {
-    case 'npu':
-      return { patch: { result: 'npu', resultAt: now, followOn: null, apptAt: null, lastTouch: now } }
-    case 'followup': {
-      const d = input.followOn
-      if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return { error: 'need-date' }
-      const t = Date.parse(d + 'T00:00:00Z')
-      if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 10) !== d) return { error: 'need-date' }
-      const days = Math.round((t - Date.parse(mytDate(now) + 'T00:00:00Z')) / DAY)
-      if (days < 0) return { error: 'need-date' }
-      if (days > MAX_FOLLOW_DAYS) return { error: 'date-too-far' }
-      return { patch: { result: 'followup', resultAt: now, followOn: d, apptAt: null, lastTouch: now } }
-    }
-    case 'appt':
-      if (typeof input.apptAt !== 'number' || !Number.isFinite(input.apptAt)) return { error: 'need-time' }
-      return { patch: { result: 'appt', resultAt: now, apptAt: input.apptAt, followOn: null, lastTouch: now } }
-    case 'others':
-      if (typeof input.note !== 'string' || !input.note.trim()) return { error: 'need-note' }
-      return { patch: { result: 'others', resultAt: now, followOn: null, apptAt: null, lastTouch: now } }
-    case 'not_interested': {
-      const n = l.notInterested + 1
-      return {
-        patch: { ...releasePatch(), state: n >= 2 ? 'bin' : 'pool', notInterested: n, lastTouch: now },
-      }
-    }
+  const c = checkResult(r, input, now)
+  if ('error' in c) return c
+  const { mark } = c
+  if (r === 'npu') return { mark, patch: { ...releasePatch(), lastTouch: now } }
+  if (r === 'not_interested') {
+    const n = l.notInterested + 1
+    return { mark, patch: { ...releasePatch(), state: n >= 2 ? 'bin' : 'pool', notInterested: n, lastTouch: now } }
   }
+  return { mark, patch: { result: r, resultAt: now, followOn: mark.followOn, apptAt: mark.apptAt, lastTouch: now } }
 }
 
 /**
@@ -160,12 +193,12 @@ export function seatExpired(
 
 /**
  * 这条线索现在该不该提醒持有人：
- *   跟进（followup）的日期是今天（马来西亚）或更早 → 'followup'
+ *   跟进（FOLLOWUP / OTHERS）的日期是今天（马来西亚）或更早 → 'followup'
  *   约看房（appt）还没到、且在接下来 24 小时内 → 'appt'
  * room（给 agent 看）和 sales-office 的 tick（推送）用同一份定义。
  */
 export function dueReminder(l: Lead, now: number): 'followup' | 'appt' | null {
-  if (l.result === 'followup' && l.followOn && l.followOn <= mytDate(now)) return 'followup'
+  if ((l.result === 'followup' || l.result === 'others') && l.followOn && l.followOn <= mytDate(now)) return 'followup'
   if (l.result === 'appt' && l.apptAt !== null && l.apptAt >= now && l.apptAt - now <= 86400_000) return 'appt'
   return null
 }

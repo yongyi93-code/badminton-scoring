@@ -49,7 +49,22 @@ export type OfficeRow = {
   scene_state: unknown
   legacy_full?: boolean | null
 }
-export type MemberRow = { office_id: string; uid: string; display_name: string; removed_at: string | null }
+export type MemberRow = {
+  office_id: string
+  uid: string
+  display_name: string
+  removed_at: string | null
+  /** part time：组长发临时 link 进来的，到 expires_at 就停 */
+  parttime?: boolean | null
+  expires_at?: string | null
+}
+
+/** part time 过期了没有（full time 永远不过期） */
+export function expiredAt(m: { expires_at?: string | null } | null, now: number): boolean {
+  if (!m?.expires_at) return false
+  const t = Date.parse(m.expires_at)
+  return Number.isFinite(t) && now >= t
+}
 export type SeatRow = { office_id: string; seat: number; uid: string; last_seen: string; last_active: string }
 
 export async function officeById(admin: Admin, id: string): Promise<OfficeRow | null> {
@@ -81,7 +96,10 @@ export async function readAll<T>(
 
 export async function membersOf(admin: Admin, officeId: string): Promise<MemberRow[]> {
   return (check(
-    await admin.from('office_members').select('office_id, uid, display_name, removed_at').eq('office_id', officeId),
+    await admin
+      .from('office_members')
+      .select('office_id, uid, display_name, removed_at, parttime, expires_at')
+      .eq('office_id', officeId),
     '读成员失败',
   ) ?? []) as MemberRow[]
 }
@@ -96,19 +114,21 @@ export async function memberOf(
   admin: Admin,
   officeId: string,
   uid: string,
-): Promise<{ role: Role | null; office: OfficeRow | null }> {
+): Promise<{ role: Role | null; office: OfficeRow | null; expired?: boolean }> {
   const [office, m] = await Promise.all([
     officeById(admin, officeId),
     admin
       .from('office_members')
-      .select('removed_at')
+      .select('removed_at, expires_at')
       .eq('office_id', officeId)
       .eq('uid', uid)
       .maybeSingle()
-      .then((r) => check(r, '读成员失败') as { removed_at: string | null } | null),
+      .then((r) => check(r, '读成员失败') as { removed_at: string | null; expires_at?: string | null } | null),
   ])
   if (!office) return { role: null, office: null }
   if (office.owner_uid === uid) return { role: 'leader', office }
+  /* part time 的 link 过期了：不再是成员（扫的时候才会真的移出，这里先挡住） */
+  if (m && expiredAt(m, Date.now())) return { role: null, office, expired: true }
   return { role: m && !m.removed_at ? 'agent' : null, office }
 }
 
@@ -128,6 +148,7 @@ export async function requireMemberOffice(
   uid: string,
 ): Promise<{ role: Role; office: OfficeRow }> {
   const r = await memberOf(admin, officeId, uid)
+  if (r.expired) fail(403, 'expired')
   if (!r.role || !r.office) fail(403, 'not-member')
   return r as { role: Role; office: OfficeRow }
 }

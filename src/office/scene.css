@@ -86,3 +86,35 @@
   background: #1f8a4c;
   border-color: #1f8a4c;
 }
+
+/* 在办公室里走：头上冒的话 / 表情（场景放在名牌上面一点） */
+.office-stage .walk-bubble {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  max-width: 200px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font: 600 13px/1.35 -apple-system, 'PingFang SC', 'Segoe UI', sans-serif;
+  color: #14301e;
+  background: #fff;
+  border-radius: 12px;
+  padding: 5px 10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.office-stage .walk-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  margin-left: -6px;
+  border: 6px solid transparent;
+  border-bottom: 0;
+  border-top-color: #fff;
+}
+.office-stage .walk-bubble.big {
+  font-size: 30px;
+  line-height: 1;
+  padding: 4px 8px;
+}

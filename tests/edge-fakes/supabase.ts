@@ -62,9 +62,16 @@ export const fake = {
    * 别人改了这一行」—— 条件 update 该改不到。
    */
   onUpdate: null as ((table: string) => void) | null,
+  /**
+   * auth 那一侧：admin.createUser 开的帐号（uid → email / app_metadata / banned），
+   * generateLink 发出去还没验的 magic link（hashed_token → email）。
+   * verifyOtp 验通了就回一份假的会话：access_token 记进 tokens，getUser 认得。
+   */
+  users: {} as Record<string, { email: string; app_metadata: Row; banned: boolean }>,
+  magic: {} as Record<string, string>,
 }
 
-export function createClient(_url: string, _key: string) {
+export function createClient(_url: string, _key: string, _opts?: unknown) {
   const mk = (table: string) => {
     const eqs: [string, unknown][] = []
     const ises: [string, unknown][] = []
@@ -249,9 +256,41 @@ export function createClient(_url: string, _key: string) {
       }),
     },
     auth: {
+      admin: {
+        createUser: async (a: { email: string; app_metadata?: Row }) => {
+          const id = crypto.randomUUID()
+          fake.users[id] = { email: a.email, app_metadata: a.app_metadata ?? {}, banned: false }
+          return { data: { user: { id, email: a.email } }, error: null }
+        },
+        getUserById: async (id: string) => {
+          const u = fake.users[id]
+          return u ? { data: { user: { id, email: u.email } }, error: null } : { data: { user: null }, error: { message: 'no user' } }
+        },
+        updateUserById: async (id: string, a: { ban_duration?: string }) => {
+          const u = fake.users[id]
+          if (!u) return { data: null, error: { message: 'no user' } }
+          if (a.ban_duration && a.ban_duration !== 'none') u.banned = true
+          return { data: { user: { id } }, error: null }
+        },
+        generateLink: async (a: { type: string; email: string }) => {
+          const hashed = 'h-' + crypto.randomUUID()
+          fake.magic[hashed] = a.email
+          return { data: { properties: { hashed_token: hashed } }, error: null }
+        },
+      },
+      verifyOtp: async (a: { type: string; token_hash: string }) => {
+        const email = fake.magic[a.token_hash]
+        delete fake.magic[a.token_hash]
+        const id = Object.keys(fake.users).find((k) => fake.users[k].email === email)
+        if (!email || !id || fake.users[id].banned) return { data: { session: null }, error: { message: 'otp' } }
+        const access = 'at-' + crypto.randomUUID()
+        fake.tokens[access] = id
+        return { data: { session: { access_token: access, refresh_token: 'rt-' + id } }, error: null }
+      },
       getUser: async (token: string) => {
         const uid = fake.tokens[token]
-        return uid
+        /* 停用的帐号：令牌还在也认不出（GoTrue 对 banned 的人回错） */
+        return uid && !fake.users[uid]?.banned
           ? { data: { user: { id: uid } }, error: null }
           : { data: { user: null }, error: { message: 'bad token' } }
       },
@@ -300,6 +339,38 @@ export const salesRpcs: Record<string, (args: Record<string, unknown>) => unknow
     })
     tbl('sales_events').push({ office_id: p_office, lead_id: p_lead, uid: p_uid, kind: 'claim', at: now })
     return 'ok'
+  },
+  /* 和 036 的 sales_claim_next 一样：没人拿过的先、新的先；自己拿过的不再发给自己 */
+  sales_claim_next: (a) => {
+    const { p_uid, p_office, p_max } = a as { p_uid: string; p_office: string; p_max: number }
+    const leads = tbl('sales_leads')
+    const n = leads.filter(
+      (l) =>
+        l.office_id === p_office && l.holder === p_uid && l.state === 'held' && l.assigned === false && l.result !== 'appt',
+    ).length
+    if (n >= p_max) return 'full'
+    const mine = new Set(tbl('sales_lead_agents').filter((x) => x.uid === p_uid).map((x) => x.lead_id))
+    const t = (v: unknown) => Date.parse(String(v ?? '')) || 0
+    const l = leads
+      .filter((x) => x.office_id === p_office && x.state === 'pool' && !x.purged && !mine.has(x.id))
+      .sort((x, y) => Number(!!x.ever_claimed) - Number(!!y.ever_claimed) || t(y.received_at) - t(x.received_at))[0]
+    if (!l) return 'empty'
+    const now = nowIso()
+    Object.assign(l, {
+      state: 'held',
+      holder: p_uid,
+      claimed_at: now,
+      last_touch: now,
+      ever_claimed: true,
+      assigned: false,
+      result: null,
+      result_at: null,
+      follow_on: null,
+      appt_at: null,
+    })
+    tbl('sales_lead_agents').push({ lead_id: l.id, uid: p_uid, office_id: p_office, first_at: now })
+    tbl('sales_events').push({ office_id: p_office, lead_id: l.id, uid: p_uid, kind: 'claim', at: now })
+    return l.id
   },
   sales_sit: (a) => {
     const { p_uid, p_office, p_seat } = a as { p_uid: string; p_office: string; p_seat: number }

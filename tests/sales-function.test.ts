@@ -84,6 +84,8 @@ beforeEach(() => {
   fake.updateError = null
   fake.onUpdate = null
   fake.tokens = { 'tok-leader': LEADER, 'tok-bob': BOB, 'tok-carol': CAROL, 'tok-dave': DAVE }
+  fake.users = {}
+  fake.magic = {}
   fake.views = {}
   fake.db = {
     wallet_config: [{ key: 'start_at', value: null }],
@@ -98,6 +100,8 @@ beforeEach(() => {
     sales_events: [],
     sales_attendance: [],
     sales_phone_views: [],
+    sales_lead_agents: [],
+    sales_pt_links: [],
   }
   fake.rpcs = { ...salesRpcs }
 })
@@ -152,7 +156,7 @@ describe('join and leave', () => {
     await joinA(bob, 'Bob')
     const id = await addLead()
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 2 })
-    expect((await bob({ action: 'claim', leadId: id })).body).toEqual({ ok: true })
+    expect((await bob({ action: 'claim' })).body).toEqual({ ok: true, leadId: id })
 
     const rm = await leader({ action: 'remove', uid: BOB })
     expect(rm.body).toEqual({ ok: true, code: expect.stringMatching(/^[A-HJ-NP-Z2-9]{8}$/) })
@@ -248,27 +252,32 @@ describe('seats', () => {
 })
 
 describe('names and phones', () => {
-  it('only a seated holder sees the phone; each reveal is logged; stand hides it', async () => {
+  it('only someone who took it sees the phone; each reveal is logged; standing up keeps it', async () => {
     await joinA(bob, 'Bob')
     const id = await addLead()
     expect(JSON.stringify(lead(id))).not.toContain('3000001')
 
     let r = await room(bob)
-    expect(r.body!.pool).toEqual([])
+    expect(r.body!.poolCount).toBe(0)
+    /* 在办公室里走的时候头上的名字 */
+    expect(r.body!.myName).toBe('Bob')
+    expect((await room(leader)).body!.myName).toBe('')
 
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
     for (let i = 0; i < 5; i++) {
       tick(MIN)
       r = await room(bob)
     }
-    expect(r.body!.pool).toEqual([{ id, project: 'Sky Villa', ageMin: 5 }])
+    /* agent 只看到池里有几个，看不到是哪几条 */
+    expect(r.body!.poolCount).toBe(1)
+    expect(JSON.stringify(r.body)).not.toContain(id)
     expect(JSON.stringify(r.body)).not.toContain('Buyer 1')
 
-    await bob({ action: 'claim', leadId: id })
+    const claimedAt = Date.now()
+    await bob({ action: 'claim' })
     r = await room(bob)
-    expect(r.body!.mine).toEqual([
-      { id, project: 'Sky Villa', result: null, followOn: null, apptAt: null, name: 'Buyer 1', phone: '0123000001' },
-    ])
+    const held = { id, project: 'Sky Villa', status: 'held', result: null, followOn: null, apptAt: null, until: claimedAt + 30 * MIN, takenAt: claimedAt }
+    expect(r.body!.mine).toEqual([{ ...held, name: 'Buyer 1', phone: '0123000001' }])
     expect(fake.db.sales_phone_views).toHaveLength(1)
     expect(fake.db.sales_phone_views[0]).toMatchObject({ office_id: OFFICE_A, lead_id: id, uid: BOB })
     /* 每 10 秒轮询一次：同一小时里不再记 */
@@ -278,10 +287,11 @@ describe('names and phones', () => {
     await room(bob)
     expect(fake.db.sales_phone_views).toHaveLength(2)
 
+    /* 离开座位：自己拿的照样看得到（继续跟进），池子的数不给 */
     expect((await bob({ action: 'stand' })).body).toEqual({ ok: true })
     r = await room(bob)
-    expect(r.body!.mine).toEqual([{ id, project: 'Sky Villa', result: null, followOn: null, apptAt: null }])
-    expect(r.body!.pool).toEqual([])
+    expect(r.body!.mine).toEqual([{ ...held, until: (r.body!.mine as Row[])[0].until, name: 'Buyer 1', phone: '0123000001' }])
+    expect(r.body!.poolCount).toBe(0)
     expect(fake.db.sales_phone_views).toHaveLength(2)
   })
 })
@@ -328,9 +338,12 @@ describe('call: tapping the number keeps the seat while the app is in the backgr
     expect(fake.db.sales_seats.some((s) => s.uid === BOB)).toBe(true)
     await bobOnCallFor(2)
     expect(fake.db.sales_seats.some((s) => s.uid === BOB)).toBe(false)
-    /* the lead stays his: he can still record the result without a seat */
-    expect(lead(id)).toMatchObject({ state: 'held', holder: BOB })
+    /* 30 min with no result: the lead went back to the pool, but Bob still sees it and can
+       record the result without a seat. An APPT takes it back to him. */
+    expect(lead(id)).toMatchObject({ state: 'pool', holder: null })
+    expect((await room(bob)).body!.mine).toEqual([expect.objectContaining({ id, status: 'back' })])
     expect((await bob({ action: 'result', leadId: id, result: 'appt', apptAt: Date.now() + 86400_000 })).status).toBe(200)
+    expect(lead(id)).toMatchObject({ state: 'held', holder: BOB, result: 'appt' })
   })
 
   it('without call, the same quiet spell frees the seat after 2 min (unchanged)', async () => {
@@ -365,22 +378,24 @@ describe('withRoom: an action brings back the fresh room in the same call', () =
     expect(sat.status).toBe(200)
     expect(sat.body!.ok).toBe(true)
     expect((sat.body!.room as Row).mySeat).toBe(2)
-    expect(((sat.body!.room as Row).pool as Row[]).map((p) => p.id)).toEqual([id])
+    expect((sat.body!.room as Row).poolCount).toBe(1)
 
-    const got = await bob({ action: 'claim', leadId: id, ...w })
+    const got = await bob({ action: 'claim', ...w })
     expect(got.body!.ok).toBe(true)
+    expect(got.body!.leadId).toBe(id)
     const r1 = got.body!.room as Row
-    expect((r1.pool as Row[]).length).toBe(0)
+    expect(r1.poolCount).toBe(0)
     expect((r1.mine as Row[]).map((m) => m.id)).toEqual([id])
     expect((r1.mine as Row[])[0].phone).toBeTruthy()
     /* the bundled room is the same as asking for one */
     expect(r1).toEqual((await room(bob)).body)
 
-    const res = await bob({ action: 'result', leadId: id, result: 'npu', ...w })
-    expect(((res.body!.room as Row).mine as Row[])[0].result).toBe('npu')
+    const res = await bob({ action: 'result', leadId: id, result: 'followup', ...w })
+    expect(((res.body!.room as Row).mine as Row[])[0]).toMatchObject({ result: 'followup', status: 'held' })
 
     const back = await bob({ action: 'release', leadId: id, ...w })
-    expect(((back.body!.room as Row).pool as Row[]).map((p) => p.id)).toEqual([id])
+    expect(((back.body!.room as Row).mine as Row[])[0]).toMatchObject({ id, status: 'back', result: 'followup' })
+    expect(lead(id)).toMatchObject({ state: 'pool', holder: null })
 
     const up = await bob({ action: 'stand', ...w })
     expect((up.body!.room as Row).mySeat).toBeNull()
@@ -413,17 +428,17 @@ describe('withRoom: an action brings back the fresh room in the same call', () =
     expect(r.status).toBe(403)
     expect(r.body).toEqual({ error: 'not-seated' })
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
-    expect((await bob({ action: 'claim', leadId: id })).body).toEqual({ ok: true })
+    expect((await bob({ action: 'claim' })).body).toEqual({ ok: true, leadId: id })
     /* room is never bundled for leader or read-only actions */
     expect((await bob({ action: 'offices', withRoom: true, officeId: OFFICE_A })).body).not.toHaveProperty('room')
   })
 })
 
 describe('claim', () => {
-  it('must be seated; the 6th claim is full; an assigned lead does not count', async () => {
+  it('must be seated; the 16th claim is full; an assigned lead does not count', async () => {
     await joinA(bob, 'Bob')
     const ids: string[] = []
-    for (let i = 0; i < 7; i++) ids.push(await addLead())
+    for (let i = 0; i < 17; i++) ids.push(await addLead())
 
     expect((await bob({ action: 'claim', leadId: ids[0] })).body).toEqual({ error: 'not-seated' })
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
@@ -432,30 +447,54 @@ describe('claim', () => {
     expect(lead(ids[0])).toMatchObject({ state: 'held', holder: BOB, assigned: true })
     expect(events('assign')).toHaveLength(1)
 
-    for (let i = 1; i <= 5; i++) {
-      expect((await bob({ action: 'claim', leadId: ids[i] })).body).toEqual({ ok: true })
+    for (let i = 1; i <= 15; i++) {
+      expect((await bob({ action: 'claim' })).body).toEqual({ ok: true, leadId: ids[i] })
     }
-    const sixth = await bob({ action: 'claim', leadId: ids[6] })
-    expect(sixth.status).toBe(409)
-    expect(sixth.body).toEqual({ error: 'full' })
+    const next = await bob({ action: 'claim' })
+    expect(next.status).toBe(409)
+    expect(next.body).toEqual({ error: 'full' })
+    expect(lead(ids[16]).state).toBe('pool')
 
-    const again = await bob({ action: 'claim', leadId: ids[1] })
-    expect(again.status).toBe(409)
-    expect(again.body).toEqual({ error: 'full' })
-
-    expect((await bob({ action: 'claim', leadId: 'not-a-uuid' })).status).toBe(400)
+    /* an APPT does not take a place: the 16th comes through */
+    await bob({ action: 'result', leadId: ids[1], result: 'appt', apptAt: Date.now() + 86400_000 })
+    expect((await bob({ action: 'claim' })).body).toEqual({ ok: true, leadId: ids[16] })
   })
 
-  it('someone else holds it → taken', async () => {
+  it('nothing left for you → empty; two people never get the same lead', async () => {
     await joinA(bob, 'Bob')
     await joinA(carol, 'Carol')
     const id = await addLead()
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
     await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
-    await bob({ action: 'claim', leadId: id })
-    const c = await carol({ action: 'claim', leadId: id })
+    expect((await bob({ action: 'claim' })).body).toEqual({ ok: true, leadId: id })
+    const c = await carol({ action: 'claim' })
     expect(c.status).toBe(409)
-    expect(c.body).toEqual({ error: 'taken' })
+    expect(c.body).toEqual({ error: 'empty' })
+  })
+
+  it('Meta-fresh leads go out first (newest first), then recycled ones; never your own back to you', async () => {
+    await joinA(bob, 'Bob')
+    await joinA(carol, 'Carol')
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    const yesterday = await addLead('Old')
+    lead(yesterday).received_at = new Date(Date.now() - 86400_000).toISOString()
+    const recycled = await addLead('Recycled')
+    lead(recycled).received_at = new Date(Date.now() - 60 * MIN).toISOString()
+    tick(MIN)
+    const fresh = await addLead('Fresh')
+
+    /* Bob takes the newest, NPUs it: it goes back, but never to him again */
+    expect((await bob({ action: 'claim' })).body).toEqual({ ok: true, leadId: fresh })
+    await bob({ action: 'result', leadId: fresh, result: 'npu' })
+    expect((await bob({ action: 'claim' })).body).toEqual({ ok: true, leadId: recycled })
+    await bob({ action: 'release', leadId: recycled })
+
+    /* Carol arrives later: the never-taken one from yesterday beats today's recycled ones */
+    expect((await carol({ action: 'claim' })).body).toEqual({ ok: true, leadId: yesterday })
+    expect((await carol({ action: 'claim' })).body).toEqual({ ok: true, leadId: fresh })
+    expect((await carol({ action: 'claim' })).body).toEqual({ ok: true, leadId: recycled })
+    expect((await bob({ action: 'claim' })).body).toEqual({ error: 'empty' })
   })
 
   it('assign: the target must be a member or the leader; a non-leader cannot', async () => {
@@ -472,26 +511,26 @@ describe('results', () => {
     await joinA(bob, 'Bob')
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
   }
-  const claim = async (id: string) => expect((await bob({ action: 'claim', leadId: id })).body).toEqual({ ok: true })
+  const claim = async (id: string) => expect((await bob({ action: 'claim' })).body).toEqual({ ok: true, leadId: id })
   const result = (leadId: string, r: string, extra: Row = {}) => bob({ action: 'result', leadId, result: r, ...extra })
 
-  it('npu goes back to the pool after 45 min; an unanswered claim after 2 h', async () => {
+  it('npu goes straight back to the pool (still in my list); no result within 30 min → back too', async () => {
     await seated()
     const a = await addLead()
     const b = await addLead()
     await claim(a)
     await claim(b)
     expect((await result(a, 'npu')).body).toEqual({ ok: true })
-    expect(lead(a)).toMatchObject({ state: 'held', result: 'npu' })
-    expect(events('result')[0]).toMatchObject({ lead_id: a, uid: BOB, result: 'npu', note: null })
-
-    tick(46 * MIN)
-    await room(bob)
     expect(lead(a)).toMatchObject({ state: 'pool', holder: null, result: null, alerted_at: null })
-    expect(events('expired_npu')).toHaveLength(1)
+    expect(events('result')[0]).toMatchObject({ lead_id: a, uid: BOB, result: 'npu', note: null })
+    const mine = (await room(bob)).body!.mine as Row[]
+    expect(mine.find((m) => m.id === a)).toMatchObject({ status: 'back', result: 'npu', until: null })
     expect(lead(b).state).toBe('held')
 
-    tick(75 * MIN)
+    tick(29 * MIN)
+    await room(bob)
+    expect(lead(b).state).toBe('held')
+    tick(2 * MIN)
     await room(bob)
     expect(lead(b).state).toBe('pool')
     expect(events('expired_claim')).toHaveLength(1)
@@ -508,9 +547,10 @@ describe('results', () => {
     await claim(p)
     await claim(o)
 
-    expect((await result(f, 'followup', { followOn: '2026-12-30' })).body).toEqual({ error: 'date-too-far' })
-    expect((await result(f, 'followup', { followOn: 'tomorrow' })).status).toBe(400)
-    expect((await result(f, 'followup', { followOn: mytDate(Date.now()) })).body).toEqual({ ok: true })
+    /* no date to pick: whatever the app sends, the follow-up day is the 3rd day from today */
+    expect((await result(f, 'followup', { followOn: '2026-12-30' })).body).toEqual({ ok: true })
+    const day3 = mytDate(Date.now() + 3 * 86400_000)
+    expect(lead(f)).toMatchObject({ result: 'followup', follow_on: day3 })
     expect((await result(p, 'appt', { apptAt: Date.now() - MIN })).status).toBe(400)
     const at = Date.now() + 3 * 3600_000
     expect((await result(p, 'appt', { apptAt: at })).body).toEqual({ ok: true })
@@ -520,14 +560,21 @@ describe('results', () => {
     expect((await result(o, 'maybe')).body).toEqual({ error: 'bad-result' })
     expect(events('result').find((e) => e.lead_id === o)!.note).toBe('Wants a corner unit')
 
+    expect(lead(o)).toMatchObject({ result: 'others', follow_on: day3 })
+
+    /* today only the viewing is due; the follow-ups come up on day 3 */
     const r = await room(bob)
-    expect(r.body!.reminders).toEqual(
+    expect(r.body!.reminders).toEqual([{ leadId: p, kind: 'appt', at }])
+    tick(3 * 86400_000 - 3 * 3600_000)
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    const r3 = await room(bob)
+    expect(r3.body!.reminders).toEqual(
       expect.arrayContaining([
-        { leadId: f, kind: 'followup', at: mytDate(Date.now()) },
-        { leadId: p, kind: 'appt', at },
+        { leadId: f, kind: 'followup', at: day3 },
+        { leadId: o, kind: 'followup', at: day3 },
       ]),
     )
-    expect(r.body!.reminders).toHaveLength(2)
+    expect(r3.body!.reminders).toHaveLength(2)
     expect((r.body!.mine as Row[]).find((m) => m.id === p)).toMatchObject({ result: 'appt', apptAt: at })
   })
 
@@ -537,13 +584,21 @@ describe('results', () => {
     await claim(id)
     expect((await result(id, 'not_interested')).body).toEqual({ ok: true })
     expect(lead(id)).toMatchObject({ state: 'pool', not_interested: 1, holder: null, alerted_at: null })
-    expect((await result(id, 'npu')).status).toBe(403)
+    /* he took it before: he can still update his own line; the lead itself does not move */
+    expect((await result(id, 'npu')).body).toEqual({ ok: true })
+    expect(lead(id)).toMatchObject({ state: 'pool', not_interested: 1 })
 
-    await claim(id)
-    await result(id, 'not_interested')
+    await joinA(carol, 'Carol')
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    expect((await carol({ action: 'claim' })).body).toEqual({ ok: true, leadId: id })
+    await carol({ action: 'result', leadId: id, result: 'not_interested' })
     expect(lead(id)).toMatchObject({ state: 'bin', not_interested: 2 })
     expect(events('bin')).toHaveLength(1)
-    expect((await room(bob)).body!.pool).toEqual([])
+    const r = await room(bob)
+    expect(r.body!.poolCount).toBe(0)
+    /* the bin hides it from everyone's list; nobody can update it */
+    expect((r.body!.mine as Row[]).map((m) => m.id)).not.toContain(id)
+    expect((await result(id, 'npu')).body).toEqual({ error: 'in-bin' })
 
     expect((await bob({ action: 'restore', leadId: id })).status).toBe(403)
     expect((await leader({ action: 'restore', leadId: id })).body).toEqual({ ok: true })
@@ -560,7 +615,7 @@ describe('results', () => {
     expect((await carol({ action: 'release', leadId: id })).status).toBe(403)
     expect((await bob({ action: 'release', leadId: id })).body).toEqual({ ok: true })
     expect(lead(id)).toMatchObject({ state: 'pool', holder: null })
-    await claim(id)
+    await leader({ action: 'assign', leadId: id, uid: BOB })
     expect((await leader({ action: 'release', leadId: id })).body).toEqual({ ok: true })
     expect(events('release')).toHaveLength(2)
   })
@@ -574,7 +629,18 @@ describe('results', () => {
     await claim(mine)
     await carol({ action: 'claim', leadId: hers })
     const r = await room(bob)
-    expect(Object.keys(r.body!).sort()).toEqual(['legacyFull', 'mine', 'mySeat', 'pool', 'reminders', 'scene', 'seats'])
+    expect(Object.keys(r.body!).sort()).toEqual([
+      'heldCount',
+      'legacyFull',
+      'maxHeld',
+      'mine',
+      'myName',
+      'mySeat',
+      'poolCount',
+      'reminders',
+      'scene',
+      'seats',
+    ])
     const text = JSON.stringify(r.body)
     expect(text).not.toContain(hers)
     expect(text).not.toContain('Buyer 2')
@@ -611,7 +677,7 @@ describe('leader', () => {
         notInterested: 0,
       }),
     ])
-    expect(r.body!.members).toEqual([{ uid: BOB, name: 'Bob', removed: false }])
+    expect(r.body!.members).toEqual([{ uid: BOB, name: 'Bob', removed: false, parttime: false, expiresAt: null }])
     expect(r.body!.views).toEqual([{ leadId: id, name: 'Bob', at: expect.any(Number) }])
     expect((r.body!.seats as Row[])[3]).toMatchObject({ seat: 4, name: 'Bob' })
   })
@@ -648,7 +714,7 @@ describe('sweep races', () => {
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
     const id = await addLead()
     await bob({ action: 'claim', leadId: id })
-    await bob({ action: 'result', leadId: id, result: 'followup', followOn: mytDate(Date.now()) })
+    await bob({ action: 'result', leadId: id, result: 'followup' })
     tick(4 * 86400_000 + MIN)
 
     /* 扫的那一下读完之后、写之前，持有人又报了一次 FOLLOWUP */
@@ -674,7 +740,7 @@ describe('sweep races', () => {
 
 
 describe('final fix wave', () => {
-  it('an unseated holder can record a result and release; a non-holder cannot; no phone while unseated', async () => {
+  it('an unseated holder can record a result and release; a non-holder cannot; he still sees his numbers', async () => {
     await joinA(bob, 'Bob')
     await joinA(carol, 'Carol')
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
@@ -687,11 +753,12 @@ describe('final fix wave', () => {
     const r = await room(bob)
     expect(r.body!.mySeat).toBeNull()
     expect((r.body!.mine as Row[]).map((m) => m.id).sort()).toEqual([a, b].sort())
-    expect(JSON.stringify(r.body)).not.toContain('0123000001')
-    expect(JSON.stringify(r.body)).not.toContain('Buyer 1')
+    expect(JSON.stringify(r.body)).toContain('0123000001')
+    expect(JSON.stringify(r.body)).toContain('Buyer 1')
+    expect((await room(carol)).body!.mine).toEqual([])
 
-    expect((await bob({ action: 'result', leadId: a, result: 'npu' })).body).toEqual({ ok: true })
-    expect(lead(a)).toMatchObject({ result: 'npu', holder: BOB })
+    expect((await bob({ action: 'result', leadId: a, result: 'followup' })).body).toEqual({ ok: true })
+    expect(lead(a)).toMatchObject({ result: 'followup', holder: BOB })
     const no = await carol({ action: 'result', leadId: b, result: 'npu' })
     expect(no.status).toBe(403)
     expect(no.body).toEqual({ error: 'not-holder' })
@@ -706,7 +773,7 @@ describe('final fix wave', () => {
     expect(lead(id)).toMatchObject({ result: 'others', holder: LEADER })
   })
 
-  it('the leader’s own leads are not expired by the 2-h claim timer; NPU still is', async () => {
+  it('the leader’s own leads are not expired by the 30-min claim timer; NPU goes back at once', async () => {
     await joinA(bob, 'Bob')
     await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
     const mine = await addLead()
@@ -721,20 +788,6 @@ describe('final fix wave', () => {
     expect(lead(mine)).toMatchObject({ state: 'held', holder: LEADER })
     expect(lead(npu)).toMatchObject({ state: 'pool', holder: null })
     expect(lead(agents)).toMatchObject({ state: 'pool', holder: null })
-  })
-
-  it('pool age counts from the last time the lead entered the pool', async () => {
-    await joinA(bob, 'Bob')
-    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
-    const id = await addLead()
-    lead(id).received_at = new Date(Date.now() - 3 * 86400_000).toISOString()
-    await bob({ action: 'claim', leadId: id })
-    tick(MIN)
-    await room(bob)
-    await bob({ action: 'release', leadId: id })
-    tick(MIN)
-    const r = await room(bob)
-    expect(r.body!.pool).toEqual([{ id, project: 'Sky Villa', ageMin: 1 }])
   })
 
   it('room and leader return legacyFull; leader counts today’s takes and results per seated agent', async () => {
@@ -792,6 +845,236 @@ describe('final fix wave', () => {
     /* 最近动过的 200 条：i = 0..199 */
     expect(bin.some((l) => l.id === '00000000-0000-4000-8000-000000000250')).toBe(false)
     expect(bin.some((l) => l.id === '00000000-0000-4000-8000-000000000199')).toBe(true)
+  })
+})
+
+describe('shared leads: back in the pool, still yours to follow up', () => {
+  async function two() {
+    await joinA(bob, 'Bob')
+    await joinA(carol, 'Carol')
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+  }
+
+  it('FOLLOWUP keeps it 3 days, then it goes back; Bob still sees it, gets reminders, can call and update', async () => {
+    await two()
+    const id = await addLead()
+    await bob({ action: 'claim' })
+    await bob({ action: 'result', leadId: id, result: 'followup' })
+    let mine = (await room(bob)).body!.mine as Row[]
+    expect(mine[0]).toMatchObject({ status: 'held', until: Date.now() + 3 * 86400_000 })
+
+    /* pressing FOLLOWUP again on day 2 does not buy more time */
+    tick(2 * 86400_000)
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await bob({ action: 'result', leadId: id, result: 'followup' })
+    /* only the reminder moves: 3 days from this press */
+    const day5 = mytDate(Date.now() + 3 * 86400_000)
+    expect(((await room(bob)).body!.mine as Row[])[0]).toMatchObject({ status: 'held', until: T0 + 3 * 86400_000, followOn: day5 })
+    tick(86400_000 - MIN)
+    await room(bob)
+    expect(lead(id).state).toBe('held')
+    tick(2 * MIN)
+    /* three days later both are back at their desks */
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    const r = await room(bob)
+    expect(lead(id)).toMatchObject({ state: 'pool', holder: null })
+    mine = r.body!.mine as Row[]
+    expect(mine[0]).toMatchObject({ id, status: 'back', result: 'followup', followOn: day5, phone: '0123000001' })
+    expect(r.body!.reminders).toEqual([])
+    /* day 5: the follow-up is due, even though the lead is back in the pool */
+    tick(2 * 86400_000)
+    await room(bob) // the sweep stands both up (no heartbeat for two days)
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    expect((await room(bob)).body!.reminders).toEqual([{ leadId: id, kind: 'followup', at: day5 }])
+    expect((await bob({ action: 'call', officeId: OFFICE_A, leadId: id })).status).toBe(200)
+
+    /* rule 6: Bob follows up again; the lead stays in the pool and Carol can still take it */
+    const next = mytDate(Date.now() + 3 * 86400_000)
+    expect((await bob({ action: 'result', leadId: id, result: 'followup' })).body).toEqual({ ok: true })
+    expect(lead(id)).toMatchObject({ state: 'pool', holder: null })
+    expect((await carol({ action: 'claim' })).body).toEqual({ ok: true, leadId: id })
+    expect(((await room(bob)).body!.mine as Row[])[0]).toMatchObject({ status: 'back', followOn: next })
+  })
+
+  it('an APPT by anyone who took it locks it: the others see it yellow and cannot update; nobody sees who', async () => {
+    await two()
+    const id = await addLead()
+    await bob({ action: 'claim' })
+    await bob({ action: 'result', leadId: id, result: 'npu' })
+    expect((await carol({ action: 'claim' })).body).toEqual({ ok: true, leadId: id })
+    expect((await room(carol)).body!.heldCount).toBe(1)
+
+    /* the customer calls Bob back: he books the viewing while Carol holds the lead */
+    const at = Date.now() + 86400_000
+    expect((await bob({ action: 'result', leadId: id, result: 'appt', apptAt: at })).body).toEqual({ ok: true })
+    expect(lead(id)).toMatchObject({ state: 'held', holder: BOB, result: 'appt', assigned: false })
+
+    const c = await room(carol)
+    expect(c.body!.heldCount).toBe(0)
+    expect((c.body!.mine as Row[])[0]).toMatchObject({ id, status: 'locked', until: null })
+    /* her card says someone booked it, never who (seat names are public anyway) */
+    expect(JSON.stringify(c.body!.mine)).not.toContain('Bob')
+    expect(JSON.stringify(c.body)).not.toContain(BOB)
+    expect(c.body!.reminders).toEqual([])
+    const no = await carol({ action: 'result', leadId: id, result: 'followup' })
+    expect(no.status).toBe(409)
+    expect(no.body).toEqual({ error: 'locked' })
+    expect((await carol({ action: 'result', leadId: id, result: 'appt', apptAt: at })).body).toEqual({ error: 'locked' })
+
+    /* Bob sees it as his, with the appointment reminder */
+    const b = await room(bob)
+    expect((b.body!.mine as Row[])[0]).toMatchObject({ id, status: 'held', result: 'appt', apptAt: at })
+    expect(b.body!.reminders).toEqual([{ leadId: id, kind: 'appt', at }])
+  })
+
+  it('someone who never took the lead cannot update it', async () => {
+    await two()
+    const id = await addLead()
+    await bob({ action: 'claim' })
+    await bob({ action: 'release', leadId: id })
+    expect((await carol({ action: 'result', leadId: id, result: 'npu' })).body).toEqual({ error: 'not-holder' })
+    expect((await carol({ action: 'call', officeId: OFFICE_A, leadId: id })).body).toEqual({ error: 'not-holder' })
+  })
+
+  it('two booking at once: only one APPT wins', async () => {
+    await two()
+    const id = await addLead()
+    await bob({ action: 'claim' })
+    await bob({ action: 'release', leadId: id })
+    await carol({ action: 'claim' })
+    await carol({ action: 'release', leadId: id })
+    const at = Date.now() + 86400_000
+    /* Carol's booking lands between Bob's read and his write */
+    let raced = false
+    fake.onUpdate = (table) => {
+      if (table !== 'sales_leads' || raced) return
+      raced = true
+      Object.assign(lead(id), { state: 'held', holder: CAROL, result: 'appt', appt_at: new Date(at).toISOString() })
+    }
+    const r = await bob({ action: 'result', leadId: id, result: 'appt', apptAt: at })
+    expect(r.status).toBe(409)
+    expect(lead(id)).toMatchObject({ holder: CAROL, result: 'appt' })
+  })
+})
+
+describe('export (Excel download)', () => {
+  it('members only, only leads you took (seated or not); each one is logged for the leader', async () => {
+    await joinA(bob, 'Bob')
+    await joinA(carol, 'Carol')
+    const a = await addLead()
+    const b = await addLead()
+    const theirs = await addLead()
+    expect((await bob({ action: 'export', officeId: OFFICE_A, leadIds: [a] })).body).toEqual({ error: 'not-holder' })
+    await bob({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await carol({ action: 'sit', officeId: OFFICE_A, seat: 2 })
+    await bob({ action: 'claim' })
+    await bob({ action: 'claim' })
+    await bob({ action: 'result', leadId: b, result: 'npu' })
+    await carol({ action: 'claim' })
+
+    expect((await bob({ action: 'export', officeId: OFFICE_A, leadIds: [a, theirs] })).body).toEqual({ error: 'not-holder' })
+    expect((await bob({ action: 'export', officeId: OFFICE_A, leadIds: [] })).status).toBe(400)
+    expect((await bob({ action: 'export', officeId: OFFICE_A, leadIds: ['nope'] })).status).toBe(400)
+    expect(events('export')).toHaveLength(0)
+
+    /* b is back in the pool but he took it: still his to download */
+    expect((await bob({ action: 'export', officeId: OFFICE_A, leadIds: [a, b, a] })).body).toEqual({ ok: true })
+    expect(events('export').map((e) => [e.lead_id, e.uid]).sort()).toEqual([[a, BOB], [b, BOB]].sort())
+    /* 站起来也能下载自己拿过的 */
+    await bob({ action: 'stand' })
+    expect((await bob({ action: 'export', officeId: OFFICE_A, leadIds: [a] })).body).toEqual({ ok: true })
+  })
+})
+
+describe('part time: a temporary link instead of an account', () => {
+  const PT = '../../supabase/functions/sales-pt/index.ts'
+  async function open(token: unknown) {
+    const h: Handler = await load(PT)
+    return hush(async () => {
+      const res = await h(new Request('http://fake/sales-pt', { method: 'POST', body: JSON.stringify({ token }) }))
+      return { status: res.status, body: (await res.json().catch(() => null)) as Row | null }
+    })
+  }
+  const asToken = (tok: string) => (body: Row) => call(tok, body)
+
+  it('the leader makes a link; opening it logs the part timer in, straight into the office', async () => {
+    const until = Date.now() + 3 * 86400_000
+    expect((await bob({ action: 'ptCreate', displayName: 'Siti', expiresAt: until })).body).toEqual({ error: 'not-leader' })
+    expect((await leader({ action: 'ptCreate', displayName: ' ', expiresAt: until })).body).toEqual({ error: 'need-name' })
+    expect((await leader({ action: 'ptCreate', displayName: 'Siti', expiresAt: Date.now() - 1 })).body).toEqual({ error: 'bad-expiry' })
+    expect((await leader({ action: 'ptCreate', displayName: 'Siti', expiresAt: Date.now() + 91 * 86400_000 })).status).toBe(400)
+
+    const made = await leader({ action: 'ptCreate', displayName: 'Siti', expiresAt: until })
+    expect(made.status).toBe(200)
+    const { uid, token } = made.body as { uid: string; token: string }
+    expect(token).toMatch(/^[A-Za-z0-9_-]{40,}$/)
+    expect(JSON.stringify(fake.db.sales_pt_links)).not.toContain(token)
+    expect(fake.db.office_members.find((m) => m.uid === uid)).toMatchObject({ display_name: 'Siti', parttime: true })
+    expect(fake.users[uid].app_metadata).toEqual({ sales_parttime: OFFICE_A })
+
+    const o = await open(token)
+    expect(o.status).toBe(200)
+    expect(o.body!.officeId).toBe(OFFICE_A)
+    const siti = asToken(o.body!.access_token as string)
+
+    /* same rules as everyone: sit, take, record */
+    const id = await addLead()
+    expect((await siti({ action: 'sit', officeId: OFFICE_A, seat: 3 })).body).toEqual({ ok: true })
+    expect((await siti({ action: 'claim' })).body).toEqual({ ok: true, leadId: id })
+    expect((await siti({ action: 'result', leadId: id, result: 'followup' })).body).toEqual({ ok: true })
+
+    const view = await leader({ action: 'leader', officeId: OFFICE_A })
+    expect(view.body!.members).toEqual([{ uid, name: 'Siti', removed: false, parttime: true, expiresAt: until }])
+
+    expect((await open('x'.repeat(43))).body).toEqual({ error: 'bad-link' })
+    expect((await open(5)).status).toBe(404)
+  })
+
+  it('after the expiry: the link stops working, the account is banned, the leads go back to the pool', async () => {
+    const until = Date.now() + 86400_000
+    const { uid, token } = (await leader({ action: 'ptCreate', displayName: 'Siti', expiresAt: until })).body as { uid: string; token: string }
+    const at = (await open(token)).body!.access_token as string
+    const siti = asToken(at)
+    const id = await addLead()
+    await siti({ action: 'sit', officeId: OFFICE_A, seat: 1 })
+    await siti({ action: 'claim' })
+    await siti({ action: 'result', leadId: id, result: 'followup' })
+
+    tick(86400_000)
+    /* before anyone sweeps, the office already says no */
+    expect((await siti({ action: 'room', officeId: OFFICE_A })).body).toEqual({ error: 'expired' })
+    expect((await open(token)).body).toEqual({ error: 'expired' })
+
+    await room(leader)
+    expect(fake.users[uid].banned).toBe(true)
+    expect(fake.db.office_members.find((m) => m.uid === uid)!.removed_at).toBeTruthy()
+    expect(fake.db.sales_seats.some((s) => s.uid === uid)).toBe(false)
+    expect(lead(id)).toMatchObject({ state: 'pool', holder: null })
+    expect(events('expired_member')).toHaveLength(1)
+    expect((await siti({ action: 'room', officeId: OFFICE_A })).status).toBe(401)
+    const m = ((await leader({ action: 'leader', officeId: OFFICE_A })).body!.members as Row[])[0]
+    expect(m).toMatchObject({ uid, removed: true, parttime: true })
+  })
+
+  it('the leader can send a new link (lost phone) or stop someone early', async () => {
+    const { uid, token } = (await leader({ action: 'ptCreate', displayName: 'Siti', expiresAt: Date.now() + 7 * 86400_000 })).body as {
+      uid: string
+      token: string
+    }
+    const again = await leader({ action: 'ptLink', uid })
+    expect(again.status).toBe(200)
+    expect(again.body!.token).not.toBe(token)
+    expect((await open(again.body!.token)).status).toBe(200)
+    expect((await open(token)).status).toBe(200)
+    expect((await leader({ action: 'ptLink', uid: BOB })).status).toBe(404)
+
+    expect((await leader({ action: 'remove', uid })).body).toMatchObject({ ok: true })
+    expect(fake.users[uid].banned).toBe(true)
+    expect((await open(token)).body).toEqual({ error: 'expired' })
+    expect((await leader({ action: 'ptLink', uid })).body).toEqual({ error: 'expired' })
   })
 })
 

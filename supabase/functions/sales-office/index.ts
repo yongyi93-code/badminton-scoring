@@ -38,7 +38,7 @@
 
 import webpush from 'npm:web-push@3.6.7'
 import { CORS, describe, getAdmin, json, officeOf, type Admin } from '../_shared/admin.ts'
-import { dueReminder, mytDate, normalizePhone, PURGE_MS, UNCLAIMED_ALERT_MS } from '../_shared/sales.ts'
+import { dueReminder, isLocked, type Lead, mytDate, normalizePhone, PURGE_MS, UNCLAIMED_ALERT_MS } from '../_shared/sales.ts'
 import { phoneHash, seal } from '../_shared/seal.ts'
 import { ms, rowToLead, sweepOffice, type LeadRow } from '../_shared/salesSweep.ts'
 import { check, Fail, fail, iso, membersOf, nameMap, open, readAll } from '../_shared/salesDb.ts'
@@ -248,40 +248,72 @@ async function pushToUser(
 }
 
 async function sendReminders(c: Ctx): Promise<void> {
-  const held = (check(
-    await c.admin
-      .from('sales_leads')
-      .select('*')
+  /* 手上的（看线索本身）+ 拿过、放回池还在跟进的（看他自己那一行） */
+  const [heldRes, markRes] = await Promise.all([
+    c.admin.from('sales_leads').select('*').eq('office_id', c.officeId).eq('state', 'held').eq('purged', false),
+    c.admin
+      .from('sales_lead_agents')
+      .select('lead_id, uid, result, follow_on, appt_at')
       .eq('office_id', c.officeId)
-      .eq('state', 'held')
-      .eq('purged', false),
-    '读线索失败',
-  ) ?? []) as LeadRow[]
+      .in('result', ['followup', 'appt']),
+  ])
+  const held = (check(heldRes, '读线索失败') ?? []) as LeadRow[]
+  const marks = (check(markRes, '读拿过记录失败') ?? []) as {
+    lead_id: string
+    uid: string
+    result: Lead['result']
+    follow_on: string | null
+    appt_at: string | null
+  }[]
+  const byId = new Map(held.map((r) => [r.id, r]))
+  const missing = [...new Set(marks.map((m) => m.lead_id).filter((id) => !byId.has(id)))]
+  for (const part of chunks(missing)) {
+    const rows = (check(
+      await c.admin.from('sales_leads').select('*').in('id', part).eq('purged', false),
+      '读线索失败',
+    ) ?? []) as LeadRow[]
+    for (const r of rows) byId.set(r.id, r)
+  }
 
   const today = mytDate(c.now)
   const sentToday = new Set(
     ((check(
       await c.admin
         .from('sales_events')
-        .select('lead_id, at')
+        .select('lead_id, uid, at')
         .eq('office_id', c.officeId)
         .eq('kind', 'remind')
         .gte('at', iso(c.now - 2 * DAY)),
       '读提醒记录失败',
-    ) ?? []) as { lead_id: string; at: string }[])
+    ) ?? []) as { lead_id: string; uid: string | null; at: string }[])
       .filter((e) => mytDate(ms(e.at) ?? 0) === today)
-      .map((e) => e.lead_id),
+      .map((e) => `${e.lead_id}:${e.uid}`),
   )
 
-  /* 持有人 → 种类 → 该提醒的线索 */
+  /* 谁 → 种类 → 该提醒的线索 */
   const due = new Map<string, Map<'followup' | 'appt', string[]>>()
-  for (const r of held) {
-    if (!r.holder || sentToday.has(r.id)) continue
-    const kind = dueReminder(rowToLead(r), c.now)
-    if (!kind) continue
-    const byKind = due.get(r.holder) ?? new Map()
-    byKind.set(kind, [...(byKind.get(kind) ?? []), r.id])
-    due.set(r.holder, byKind)
+  const add = (uid: string, id: string, l: Lead) => {
+    if (sentToday.has(`${id}:${uid}`)) return
+    const kind = dueReminder(l, c.now)
+    if (!kind) return
+    const byKind = due.get(uid) ?? new Map()
+    byKind.set(kind, [...(byKind.get(kind) ?? []), id])
+    due.set(uid, byKind)
+  }
+  for (const r of held) if (r.holder) add(r.holder, r.id, rowToLead(r))
+  for (const m of marks) {
+    const r = byId.get(m.lead_id)
+    if (!r || r.purged || r.state === 'bin') continue
+    const l = rowToLead(r)
+    /* 在他手上的上面已经算过；别人约到了的不再提醒 */
+    if (l.state === 'held' && l.holder === m.uid) continue
+    if (isLocked(l)) continue
+    add(m.uid, r.id, {
+      ...l,
+      result: m.result,
+      followOn: m.follow_on ? String(m.follow_on).slice(0, 10) : null,
+      apptAt: ms(m.appt_at),
+    })
   }
 
   for (const [uid, byKind] of due) {
@@ -359,7 +391,7 @@ async function tick(c: Ctx) {
   /*
    * 被持有的也进垃圾桶（holder 留着，导出看得到是谁的）。以前保持 held：
    * 但 room / 组长屏都不显示清过的线索、过期扫描也跳过它，
-   * sales_claim 却照样把它算进「手上最多 5 个」—— 持有人凭空少一个位子，永远拿不回来。
+   * sales_claim 却照样把它算进「手上的名额」—— 持有人凭空少一个位子，永远拿不回来。
    */
   for (const part of chunks(stale.filter((s) => s.state !== 'pool').map((s) => s.id))) {
     const rows = (check(

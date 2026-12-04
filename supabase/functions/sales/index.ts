@@ -11,18 +11,23 @@
  * Agent：
  *   offices                          → { offices: { id, name, role }[] }   自己当组长的排第一
  *   join    { code, displayName }    → { officeId }   404 bad-code / 400 need-name
- *   room    { officeId, active }     → { seats, mySeat, pool, mine, reminders, scene, legacyFull }
- *                                      先收过期的座位和线索；坐着才看得到池子和名字号码，
+ *   room    { officeId, active }     → { seats, mySeat, myName, poolCount, heldCount, maxHeld, mine, reminders, scene, legacyFull }
+ *                                      mine：拿过的全部，status held（在手上）/ back（回池了还能跟进）/
+ *                                      locked（别人约到了，黄色，不能报）
+ *                                      先收过期的座位和线索；坐着才看得到池子的数。
+ *                                      自己拿过的坐不坐都看得到名字号码和 takenAt（几时拿的），
  *                                      露出号码记 sales_phone_views（同一人同一条每小时最多一行）。
- *                                      没坐着也看得到自己手上的线索（只有项目和结果，没名字号码）
  *   sit     { officeId, seat }       → { ok }   409 taken；组长 403 leader-no-seat
  *   stand                            → { ok }
  *   call    { officeId, leadId }     → { ok, callUntil }   点了号码要打电话：座位保留 45 分钟
- *                                      （没心跳也不收）；403 not-seated / not-holder。
+ *                                      （没心跳也不收）；403 not-seated / not-holder（没拿过）。
  *                                      回来碰一下屏幕（room active: true）就清掉
- *   claim   { leadId }               → { ok }   403 not-seated / leader-no-seat / 409 taken / full
- *   result  { leadId, result, note?, followOn?, apptAt? } → { ok }   400 规则的错
- *                                      持有人才能报（没坐着也行：站起来之后还能把手上的报完）
+ *   claim                            → { ok, leadId }   系统发下一个（Meta 新来的先）；
+ *                                      403 not-seated / leader-no-seat / 409 full / empty
+ *   result  { leadId, result, note?, apptAt? } → { ok }   400 规则的错（FOLLOWUP / OTHERS 固定 3 天，不选日期）
+ *                                      持有人，或拿过的人（只记他自己那一行；APPT 会把线索锁到他手上）；
+ *                                      没坐着也行。别人约到了 → 409 locked
+ *   export  { officeId, leadIds }    → { ok }   下载 Excel 前登记（是成员、每条都拿过；坐不坐都行）
  *   release { leadId }               → { ok }   持有人（坐不坐都行）或组长
  *
  *   sit / stand / claim / result / release 带 { withRoom: true, officeId } 的话，
@@ -34,7 +39,11 @@
  *           counts：{ [uid]: { took, logged } } 坐着的人今天（马来西亚日期）拿了几个、记了几个
  *   assign  { leadId, uid }   restore { leadId }   add { name, phone, project }
  *   code    → { code }（只回这一次，库里只存哈希）
- *   remove  { uid } → { ok, code }   顺手换加入码（新码只回这一次），被移出的人旧码进不来
+ *   remove  { uid } → { ok, code }   顺手换加入码（新码只回这一次），被移出的人旧码进不来；
+ *                                    part time 的帐号一起停掉
+ *   ptCreate { displayName, expiresAt } → { uid, token, expiresAt }   开 part time：系统开帐号，
+ *                                    token 拼成 link（#/pt/<token>）给他，点开就登录（sales-pt），到期就停
+ *   ptLink  { uid } → { token, expiresAt }   同一个 part time 再发一条 link
  *
  * 不是成员（或被移出）的人碰办公室：403 not-member。
  * 名字和号码在库里是密文（_shared/seal.ts），钥匙是 SALES_KEY；
@@ -50,7 +59,13 @@ import { hashKey } from '../_shared/office.ts'
 import {
   applyResult,
   CALL_MS,
+  checkResult,
+  CLAIM_MS,
   dueReminder,
+  followupEnds,
+  isLocked,
+  type Lead,
+  type Mark,
   MAX_HELD,
   mytDate,
   normalizePhone,
@@ -59,9 +74,10 @@ import {
   SEATS,
 } from '../_shared/sales.ts'
 import { phoneHash, seal } from '../_shared/seal.ts'
-import { ms, patchToRow, rowToLead, sweepOffice, type LeadRow } from '../_shared/salesSweep.ts'
+import { banUser, dropMember, ms, patchToRow, rowToLead, sweepOffice, type LeadRow } from '../_shared/salesSweep.ts'
 import {
   check,
+  expiredAt,
   Fail,
   fail,
   isUuid,
@@ -100,6 +116,8 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const VIEW_EVERY_MS = 3600_000
 /** 组长那一屏：垃圾桶里只带最近这么多条 */
 const BIN_SHOWN = 200
+/** 「我的顾客」最多列这么多条（拿过的，最近拿的先）；下载一次也最多这么多 */
+const MINE_SHOWN = 200
 const MYT = 8 * 3600_000
 
 function officeIdOf(body: Record<string, unknown>): string {
@@ -162,6 +180,52 @@ async function updateHeld(c: Ctx, id: string, holder: string, patch: Record<stri
     '改线索失败',
   ) as unknown[] | null
   return (rows ?? []).length > 0
+}
+
+type MarkRow = {
+  lead_id: string
+  result: Result | null
+  result_at: string | null
+  follow_on: string | null
+  appt_at: string | null
+  first_at: string
+}
+
+/** 我拿过这条吗：我那一行（没有 → null） */
+async function markOf(c: Ctx, leadId: string): Promise<MarkRow | null> {
+  return (check(
+    await c.admin
+      .from('sales_lead_agents')
+      .select('lead_id, result, result_at, follow_on, appt_at, first_at')
+      .eq('lead_id', leadId)
+      .eq('uid', c.uid)
+      .maybeSingle(),
+    '读拿过记录失败',
+  ) ?? null) as MarkRow | null
+}
+
+/** 记下我报的结果（没有那一行就补上：组长分配的、旧版本留下的） */
+async function saveMark(c: Ctx, officeId: string, leadId: string, uid: string, mark: Mark | null) {
+  const row: Record<string, unknown> = { lead_id: leadId, uid, office_id: officeId }
+  if (mark) {
+    row.result = mark.result
+    row.result_at = iso(mark.resultAt)
+    row.follow_on = mark.followOn
+    row.appt_at = mark.apptAt === null ? null : iso(mark.apptAt)
+  }
+  check(
+    await c.admin.from('sales_lead_agents').upsert(row, { onConflict: 'lead_id,uid', ignoreDuplicates: !mark }),
+    '记拿过失败',
+  )
+}
+
+/** 手上这条还能留到什么时候（不会过期 → null）。和 sweepLead 同一套规则 */
+function heldUntil(l: Lead, leaderUid: string | null): number | null {
+  if (l.result === null) {
+    if (leaderUid && l.holder === leaderUid) return null
+    return l.claimedAt === null ? null : l.claimedAt + CLAIM_MS
+  }
+  return followupEnds(l)
 }
 
 /* ------------------------------------------------------------------ *
@@ -232,13 +296,13 @@ async function room(c: Ctx) {
   const { office } = await requireMemberOffice(c.admin, officeId, c.uid)
   await sweepOffice(c.admin, officeId, c.now, { ownerUid: office.owner_uid })
 
-  const [seats, members, poolRows, heldRows] = await Promise.all([
+  const [seats, members, poolRows, heldRows, markRows] = await Promise.all([
     seatsIn(c.admin, officeId),
     membersOf(c.admin, officeId),
-    /* 池子先一起读：没坐着就丢掉不回（比先等座位再读省一趟） */
+    /* 池子只数个数：号码由系统发（claim），agent 不挑 */
     c.admin
       .from('sales_leads')
-      .select('id, project, received_at, pooled_at')
+      .select('id')
       .eq('office_id', officeId)
       .eq('state', 'pool')
       .eq('purged', false)
@@ -251,21 +315,33 @@ async function room(c: Ctx) {
       .eq('state', 'held')
       .eq('purged', false)
       .then((r) => check(r, '读线索失败')),
+    /* 拿过的（放回池之后也还在）：最近拿的先 */
+    c.admin
+      .from('sales_lead_agents')
+      .select('lead_id, result, result_at, follow_on, appt_at, first_at')
+      .eq('office_id', officeId)
+      .eq('uid', c.uid)
+      .order('first_at', { ascending: false })
+      .range(0, MINE_SHOWN - 1)
+      .then((r) => check(r, '读拿过记录失败')),
   ])
   const me = seats.find((s) => s.uid === c.uid) ?? null
   const names = nameMap(members)
+  const marks = new Map(((markRows ?? []) as MarkRow[]).map((m) => [m.lead_id, m]))
 
-  let pool: { id: string; project: string; ageMin: number }[] = []
-  if (me) {
-    const rows = (poolRows ?? []) as { id: string; project: string; received_at: string; pooled_at?: string | null }[]
-    /* 等了多久：从最近一次进池子算（放回池的不会一回来就显示等了好几天） */
-    pool = rows
-      .map((r) => ({ r, t: ms(r.pooled_at) ?? ms(r.received_at) ?? c.now }))
-      .sort((a, b) => a.t - b.t)
-      .map(({ r, t }) => ({ id: r.id, project: r.project ?? '', ageMin: Math.max(0, Math.floor((c.now - t) / 60_000)) }))
+  /* 拿过、现在不在我手上的：再读一次它们现在的样子 */
+  const leads = new Map(((heldRows ?? []) as LeadRow[]).map((r) => [r.id, r]))
+  const rest = [...marks.keys()].filter((id) => !leads.has(id))
+  if (rest.length > 0) {
+    const rows = (check(
+      await c.admin.from('sales_leads').select('*').in('id', rest).eq('purged', false),
+      '读线索失败',
+    ) ?? []) as LeadRow[]
+    for (const r of rows) leads.set(r.id, r)
   }
 
-  const held = ((heldRows ?? []) as LeadRow[]).sort((a, b) => (ms(a.claimed_at) ?? 0) - (ms(b.claimed_at) ?? 0))
+  /* 池子里还剩几条是能发给我的（我拿过的不会再发给我） */
+  const poolCount = ((poolRows ?? []) as { id: string }[]).filter((p) => !marks.has(p.id)).length
 
   /*
    * 心跳和下面查看号码记录同时跑。出错先接住、最后再抛：
@@ -292,31 +368,58 @@ async function room(c: Ctx) {
     })
   }
 
-  const mine: Record<string, unknown>[] = []
+  type Item = { order: [number, number]; out: Record<string, unknown> }
+  const items: Item[] = []
   const views: Record<string, unknown>[] = []
   const reminders: { leadId: string; kind: 'followup' | 'appt'; at: string | number }[] = []
-  for (const r of held) {
+  let heldCount = 0
+  for (const r of leads.values()) {
+    if (r.state === 'bin' || r.purged) continue
     const l = rowToLead(r)
+    const held = l.state === 'held' && l.holder === c.uid
+    const locked = !held && isLocked(l)
+    const m = marks.get(r.id)
+    /* 在我手上：看线索本身；不在：看我自己那一行记的 */
+    const mine: Lead = held
+      ? l
+      : {
+          ...l,
+          result: m?.result ?? null,
+          followOn: m?.follow_on ? String(m.follow_on).slice(0, 10) : null,
+          apptAt: ms(m?.appt_at),
+        }
+    if (held && !l.assigned && l.result !== 'appt') heldCount++
     const item: Record<string, unknown> = {
       id: r.id,
       project: r.project ?? '',
-      result: l.result,
-      followOn: l.followOn,
-      apptAt: l.apptAt,
+      status: held ? 'held' : locked ? 'locked' : 'back',
+      result: mine.result,
+      followOn: mine.followOn,
+      apptAt: mine.apptAt,
+      until: held ? heldUntil(l, office.owner_uid ?? null) : null,
+      /* 我几时拿到的（拿过记录那一行；组长分配的、旧资料没有那一行就看 claimed_at） */
+      takenAt: ms(m?.first_at) ?? (held ? l.claimedAt : null),
     }
-    if (me) {
-      item.name = (await open(r.name_enc, c.key)) ?? ''
-      const phone = await open(r.phone_enc, c.key)
-      if (phone) {
-        item.phone = phone
-        views.push({ office_id: officeId, lead_id: r.id, uid: c.uid, at: iso(c.now) })
-      }
+    /* 自己拿过的：坐不坐都看得到名字号码（离开座位也要能继续跟进） */
+    item.name = (await open(r.name_enc, c.key)) ?? ''
+    const phone = await open(r.phone_enc, c.key)
+    if (phone) {
+      item.phone = phone
+      views.push({ office_id: officeId, lead_id: r.id, uid: c.uid, at: iso(c.now) })
     }
-    mine.push(item)
-    const due = dueReminder(l, c.now)
-    if (due === 'followup') reminders.push({ leadId: r.id, kind: 'followup', at: l.followOn as string })
-    if (due === 'appt') reminders.push({ leadId: r.id, kind: 'appt', at: l.apptAt as number })
+    /* 手上的先（先拿的先），再是放回池的（最近动过的先），约到了的最后 */
+    const order: [number, number] = held
+      ? [0, l.claimedAt ?? 0]
+      : [locked ? 2 : 1, -(ms(m?.result_at) ?? ms(m?.first_at) ?? 0)]
+    items.push({ order, out: item })
+    if (!locked) {
+      const due = dueReminder(mine, c.now)
+      if (due === 'followup') reminders.push({ leadId: r.id, kind: 'followup', at: mine.followOn as string })
+      if (due === 'appt') reminders.push({ leadId: r.id, kind: 'appt', at: mine.apptAt as number })
+    }
   }
+  items.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1])
+
   if (views.length > 0) {
     /* 这一小时里已经记过的不再记：轮询每 10 秒一次，不然一个人一天能记几千行 */
     const recent = new Set(
@@ -341,8 +444,12 @@ async function room(c: Ctx) {
   return {
     seats: seatList(seats, names).map((s) => ({ seat: s.seat, name: s.name, me: s.uid === c.uid })),
     mySeat: me ? Number(me.seat) : null,
-    pool,
-    mine,
+    /* 在办公室里走的时候头上的名字（成员的名字；组长不是成员 → 空） */
+    myName: names.get(c.uid) ?? '',
+    poolCount: me ? poolCount : 0,
+    heldCount,
+    maxHeld: MAX_HELD,
+    mine: items.map((i) => i.out),
     reminders,
     scene: (office?.scene_state ?? null) as object | null,
     legacyFull: office?.legacy_full === true,
@@ -367,16 +474,15 @@ async function sit(c: Ctx) {
   return { ok: true }
 }
 
-/**
- * 点了号码要打电话：座位保留 CALL_MS（App 去了后台，没有心跳也不收）。
- * 只有坐在这间、手上拿着这条的人可以。回到 App 碰一下屏幕（room active）就清掉。
- */
 async function call(c: Ctx) {
   const officeId = officeIdOf(c.body)
   const leadId = leadIdOf(c.body)
-  const [seat, lead] = await Promise.all([seatOf(c.admin, c.uid), leadById(c.admin, leadId)])
+  const [seat, lead, mark] = await Promise.all([seatOf(c.admin, c.uid), leadById(c.admin, leadId), markOf(c, leadId)])
   if (!seat || seat.office_id !== officeId) fail(403, 'not-seated')
-  if (!lead || lead.office_id !== officeId || lead.state !== 'held' || lead.holder !== c.uid) fail(403, 'not-holder')
+  if (!lead || lead.office_id !== officeId) fail(403, 'not-holder')
+  /* 手上的，或者拿过、放回池之后还在跟进的 */
+  const holds = lead!.state === 'held' && lead!.holder === c.uid
+  if (!holds && !mark) fail(403, 'not-holder')
   const until = c.now + CALL_MS
   check(
     await c.admin
@@ -394,40 +500,46 @@ async function stand(c: Ctx) {
   return { ok: true }
 }
 
+/**
+ * 拿一个：系统按顺序发（Meta 新来、没人拿过的先），agent 不挑。
+ * 回 { ok, leadId }；409 full（手上满了）/ empty（池里没有能发给你的）
+ */
 async function claim(c: Ctx) {
-  const leadId = leadIdOf(c.body)
-  /* 线索和我的座位同时读（一趟来回） */
-  const [target, seat] = await Promise.all([leadById(c.admin, leadId), seatOf(c.admin, c.uid)])
-  /* 组长不认领自己办公室的线索（没坐着也先给这个错，说清楚为什么） */
-  const targetInfo = target ? await memberOf(c.admin, target.office_id, c.uid) : null
-  if (targetInfo?.role === 'leader') fail(403, 'leader-no-seat')
-  if (!seat) fail(403, 'not-seated')
+  const seat = await seatOf(c.admin, c.uid)
+  if (!seat) {
+    /* 组长不坐、不拿：先说清楚为什么（不是「要先坐下」） */
+    if (await ownedOffice(c.admin, c.uid)) fail(403, 'leader-no-seat')
+    fail(403, 'not-seated')
+  }
   const officeId = seat!.office_id
-  /* 线索就在我坐的这间：上面已经问过我是什么，不再问一次 */
-  const info =
-    targetInfo && target!.office_id === officeId ? targetInfo : await memberOf(c.admin, officeId, c.uid)
+  const info = await memberOf(c.admin, officeId, c.uid)
   if (!info.role || !info.office) fail(403, 'not-member')
   if (info.role === 'leader') fail(403, 'leader-no-seat')
   await sweepOffice(c.admin, officeId, c.now, { ownerUid: info.office!.owner_uid })
   const res = check(
-    await c.admin.rpc('sales_claim', { p_uid: c.uid, p_office: officeId, p_lead: leadId, p_max: MAX_HELD }),
-    'sales_claim 失败',
+    await c.admin.rpc('sales_claim_next', { p_uid: c.uid, p_office: officeId, p_max: MAX_HELD }),
+    'sales_claim_next 失败',
   )
-  if (res === 'full' || res === 'taken') fail(409, res as string)
-  if (res !== 'ok') throw new Error(`sales_claim 回了没见过的：${String(res)}`)
-  return { ok: true }
+  if (res === 'full' || res === 'empty') fail(409, res as string)
+  if (!isUuid(res)) throw new Error(`sales_claim_next 回了没见过的：${String(res)}`)
+  return { ok: true, leadId: res as string }
 }
 
+/**
+ * 报结果。
+ *   在我手上：照规则改线索（NPU 回池、FOLLOWUP 留 3 天……），也记在我那一行。
+ *   拿过、不在我手上（放回池了 / 在别人手上）：只记在我那一行，线索不动 ——
+ *     除了 APPT：线索拿到我手上锁住，别的拿过的人就不能再报（他们看到黄色）。
+ *   已经有别人约到了：409 locked。
+ */
 async function result(c: Ctx) {
   const leadId = leadIdOf(c.body)
   const r = c.body.result
   if (typeof r !== 'string' || !(RESULTS as string[]).includes(r)) fail(400, 'bad-result')
-  const { note, followOn, apptAt } = c.body
+  /* FOLLOWUP / OTHERS 的跟进日服务端自己定（今天起第 3 天），客户端传来的日期不看 */
+  const { note, apptAt } = c.body
   if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > MAX_NOTE)) {
     fail(400, 'bad-note')
-  }
-  if (followOn !== undefined && followOn !== null && (typeof followOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(followOn))) {
-    fail(400, 'need-date')
   }
   if (
     apptAt !== undefined &&
@@ -436,29 +548,91 @@ async function result(c: Ctx) {
   ) {
     fail(400, 'need-time')
   }
+  const input = {
+    note: typeof note === 'string' ? note : undefined,
+    apptAt: typeof apptAt === 'number' ? apptAt : undefined,
+  }
 
   const lead = await leadById(c.admin, leadId)
   if (!lead) fail(404, 'no-lead')
-  /* 持有人没坐着也能报（老板定的）：站起来、或者组长自己分配给自己的 */
-  await requireMember(c.admin, lead!.office_id, c.uid)
-  if (lead!.state !== 'held' || lead!.holder !== c.uid) fail(403, 'not-holder')
+  const officeId = lead!.office_id
+  /* 没坐着也能报（老板定的）：站起来之后还能把手上的报完 */
+  await requireMember(c.admin, officeId, c.uid)
+  const l = rowToLead(lead!)
+  let binned = false
 
-  const out = applyResult(
-    rowToLead(lead!),
-    r as Result,
-    {
-      note: typeof note === 'string' ? note : undefined,
-      followOn: typeof followOn === 'string' ? followOn : undefined,
-      apptAt: typeof apptAt === 'number' ? apptAt : undefined,
-    },
-    c.now,
-  )
-  if ('error' in out) return fail(400, out.error)
-  if (!(await updateHeld(c, leadId, c.uid, patchToRow(out.patch)))) fail(409, 'taken')
+  if (l.state === 'held' && l.holder === c.uid) {
+    const out = applyResult(l, r as Result, input, c.now)
+    if ('error' in out) return fail(400, out.error)
+    if (!(await updateHeld(c, leadId, c.uid, patchToRow(out.patch)))) fail(409, 'taken')
+    await saveMark(c, officeId, leadId, c.uid, out.mark)
+    binned = out.patch.state === 'bin'
+  } else {
+    if (!(await markOf(c, leadId))) fail(403, 'not-holder')
+    if (lead!.purged || l.state === 'bin') fail(409, 'in-bin')
+    if (isLocked(l)) fail(409, 'locked')
+    const chk = checkResult(r as Result, input, c.now)
+    if ('error' in chk) return fail(400, chk.error)
+    if (r === 'appt') {
+      /* 带着读到的那一刻的样子做条件：同时有人改了它（拿走、也约到了）就改不到 */
+      let q = c.admin
+        .from('sales_leads')
+        .update(
+          patchToRow({
+            state: 'held',
+            holder: c.uid,
+            assigned: false,
+            claimedAt: c.now,
+            result: 'appt',
+            resultAt: c.now,
+            followOn: null,
+            apptAt: chk.mark.apptAt,
+            lastTouch: c.now,
+          }),
+        )
+        .eq('id', leadId)
+        .eq('state', l.state)
+      q = l.holder === null ? q.is('holder', null) : q.eq('holder', l.holder)
+      q = l.result === null ? q.is('result', null) : q.eq('result', l.result)
+      const rows = check(await q.select('id'), '改线索失败') as unknown[] | null
+      if (!rows || rows.length === 0) fail(409, 'taken')
+    }
+    await saveMark(c, officeId, leadId, c.uid, chk.mark)
+  }
 
   const cleanNote = typeof note === 'string' && note.trim() ? note.trim() : null
-  await event(c, lead!.office_id, leadId, c.uid, 'result', { result: r as string, note: cleanNote })
-  if (out.patch.state === 'bin') await event(c, lead!.office_id, leadId, c.uid, 'bin')
+  await event(c, officeId, leadId, c.uid, 'result', { result: r as string, note: cleanNote })
+  if (binned) await event(c, officeId, leadId, c.uid, 'bin')
+  return { ok: true }
+}
+
+/**
+ * 下载 Excel 之前登记一下：哪些号码被这个人下载了（每条一行 export 事件，组长查得到）。
+ * 文件在手机上生成，号码本来就在「我的顾客」里；这里只认可、记下。
+ * 要是这间的成员（过期的 part time 不行），而且每一条都是自己拿过的；坐不坐都行。
+ */
+async function exportLeads(c: Ctx) {
+  const officeId = officeIdOf(c.body)
+  const ids = c.body.leadIds
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MINE_SHOWN || !ids.every(isUuid)) fail(400, 'bad-lead')
+  const unique = [...new Set(ids as string[])]
+  await requireMemberOffice(c.admin, officeId, c.uid)
+  const rows = (check(
+    await c.admin
+      .from('sales_lead_agents')
+      .select('lead_id')
+      .eq('office_id', officeId)
+      .eq('uid', c.uid)
+      .in('lead_id', unique),
+    '读拿过记录失败',
+  ) ?? []) as { lead_id: string }[]
+  if (rows.length !== unique.length) fail(403, 'not-holder')
+  check(
+    await c.admin
+      .from('sales_events')
+      .insert(unique.map((id) => ({ office_id: officeId, lead_id: id, uid: c.uid, kind: 'export', at: iso(c.now) }))),
+    '记下载失败',
+  )
   return { ok: true }
 }
 
@@ -567,7 +741,13 @@ async function leaderView(c: Ctx) {
   return {
     leads,
     seats,
-    members: members.map((m) => ({ uid: m.uid, name: m.display_name, removed: !!m.removed_at })),
+    members: members.map((m) => ({
+      uid: m.uid,
+      name: m.display_name,
+      removed: !!m.removed_at || expiredAt(m, c.now),
+      parttime: !!m.parttime,
+      expiresAt: ms(m.expires_at),
+    })),
     views: viewRows.map((v) => ({ leadId: v.lead_id, name: names.get(v.uid) ?? '', at: ms(v.at) })),
     counts: await todayCounts(c, office.id, seats.flatMap((s) => (s.uid ? [s.uid] : []))),
     scene: (office.scene_state ?? null) as object | null,
@@ -604,10 +784,13 @@ async function assign(c: Ctx) {
         follow_on: null,
         appt_at: null,
         last_touch: iso(c.now),
+        ever_claimed: true,
       })
       .eq('id', lead.id),
     '分配失败',
   )
+  /* 分给他的也算他拿过：放回池之后照样看得到、可以跟进 */
+  await saveMark(c, office.id, lead.id, target as string, null)
   await event(c, office.id, lead.id, target as string, 'assign')
   return { ok: true }
 }
@@ -698,36 +881,103 @@ async function remove(c: Ctx) {
   if (!isUuid(target)) fail(400, 'bad-uid')
   if (target === c.uid) fail(400, 'bad-uid')
   const m = check(
-    await c.admin.from('office_members').select('uid').eq('office_id', office.id).eq('uid', target).maybeSingle(),
+    await c.admin
+      .from('office_members')
+      .select('uid, parttime')
+      .eq('office_id', office.id)
+      .eq('uid', target)
+      .maybeSingle(),
     '读成员失败',
-  )
+  ) as { uid: string; parttime?: boolean | null } | null
   if (!m) fail(404, 'not-member')
 
-  check(
-    await c.admin.from('office_members').update({ removed_at: iso(c.now) }).eq('office_id', office.id).eq('uid', target),
-    '移出成员失败',
-  )
-  const seat = await seatOf(c.admin, target as string)
-  if (seat && seat.office_id === office.id) {
-    check(await c.admin.rpc('sales_stand', { p_uid: target, p_reason: 'removed' }), 'sales_stand 失败')
+  await dropMember(c.admin, office.id, target as string, c.now, 'removed')
+  /* part time 的帐号是系统开的、只用在这里：一起停掉，link 也就进不来了 */
+  if (m!.parttime) {
+    check(
+      await c.admin.from('office_members').update({ expires_at: iso(c.now) }).eq('office_id', office.id).eq('uid', target),
+      '改期限失败',
+    )
+    await banUser(c.admin, target as string)
   }
-  const held = (check(
-    await c.admin
-      .from('sales_leads')
-      .select('id')
-      .eq('office_id', office.id)
-      .eq('holder', target)
-      .eq('state', 'held'),
-    '读线索失败',
-  ) ?? []) as { id: string }[]
-  for (const l of held) {
-    if (await updateHeld(c, l.id, target as string, patchToRow({ ...releasePatch(), lastTouch: c.now }))) {
-      await event(c, office.id, l.id, target as string, 'removed_member')
-    }
-  }
-  console.log('移出成员:', office.id, target, held.length, '条线索放回池')
+  console.log('移出成员:', office.id, target)
   /* 被移出的人手上还有旧码：顺手换掉，新码只回这一次 */
   return { ok: true, code: await newOfficeCode(c, office) }
+}
+
+/* ------------------------------------------------------------------ *
+ * Part time：组长发临时 link，点开就登录（帐号由系统开），到期就停
+ * ------------------------------------------------------------------ */
+
+/** 最长能开多久 */
+const PT_MAX_MS = 90 * 86400_000
+
+/** link 里的那一串：32 字节随机，base64url。库里只存哈希 */
+function newPtToken(): string {
+  const b = crypto.getRandomValues(new Uint8Array(32))
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+async function issuePtLink(c: Ctx, officeId: string, uid: string): Promise<string> {
+  const token = newPtToken()
+  check(
+    await c.admin.from('sales_pt_links').insert({ token_hash: await hashKey(token), office_id: officeId, uid, created_at: iso(c.now) }),
+    '存 link 失败',
+  )
+  return token
+}
+
+/** 新的 part time：{ displayName, expiresAt（毫秒） } → { uid, token, expiresAt } */
+async function ptCreate(c: Ctx) {
+  const office = await requireLeader(c)
+  const name = typeof c.body.displayName === 'string' ? c.body.displayName.trim() : ''
+  if (!name || name.length > MAX_NAME) fail(400, 'need-name')
+  const until = c.body.expiresAt
+  if (typeof until !== 'number' || !Number.isFinite(until) || until <= c.now) fail(400, 'bad-expiry')
+  if ((until as number) - c.now > PT_MAX_MS) fail(400, 'bad-expiry')
+
+  /* 帐号：随便一个收不到信的地址 + 不告诉任何人的密码。登录只走 link（sales-pt） */
+  const { data, error } = await c.admin.auth.admin.createUser({
+    email: `pt-${crypto.randomUUID()}@parttime.invalid`,
+    password: newPtToken(),
+    email_confirm: true,
+    app_metadata: { sales_parttime: office.id },
+  })
+  if (error || !data?.user?.id) throw new Error(`开 part time 帐号失败：${error?.message ?? '没有 user'}`)
+  const uid = data.user.id as string
+
+  check(
+    await c.admin.from('office_members').insert({
+      office_id: office.id,
+      uid,
+      display_name: name,
+      parttime: true,
+      expires_at: iso(until as number),
+    }),
+    '加成员失败',
+  )
+  const token = await issuePtLink(c, office.id, uid)
+  await event(c, office.id, null, uid, 'pt_create')
+  return { uid, token, expiresAt: until }
+}
+
+/** 同一个 part time 再发一条 link（丢了 / 换手机）：旧的 link 照样能用到期 */
+async function ptLink(c: Ctx) {
+  const office = await requireLeader(c)
+  const target = c.body.uid
+  if (!isUuid(target)) fail(400, 'bad-uid')
+  const m = check(
+    await c.admin
+      .from('office_members')
+      .select('uid, parttime, removed_at, expires_at')
+      .eq('office_id', office.id)
+      .eq('uid', target)
+      .maybeSingle(),
+    '读成员失败',
+  ) as MemberRow | null
+  if (!m || !m.parttime) fail(404, 'not-member')
+  if (m!.removed_at || expiredAt(m, c.now)) fail(409, 'expired')
+  return { token: await issuePtLink(c, office.id, target as string), expiresAt: ms(m!.expires_at) }
 }
 
 /* ------------------------------------------------------------------ */
@@ -742,12 +992,15 @@ const ACTIONS: Record<string, (c: Ctx) => Promise<unknown>> = {
   claim,
   result,
   release,
+  export: exportLeads,
   leader: leaderView,
   assign,
   restore,
   add,
   code: rotateCode,
   remove,
+  ptCreate,
+  ptLink,
 }
 
 /** 这些动作可以顺便带回新的 room（body.withRoom = true，且带 officeId） */

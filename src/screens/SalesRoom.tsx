@@ -6,12 +6,17 @@ import { SalesStage } from '@/components/SalesStage'
 import {
   ageText,
   apptAtMs,
-  followOnChoices,
-  newPoolIds,
+  apptDefault,
+  takenText,
+  exportFileName,
+  exportRows,
+  followDay,
+  poolGrew,
   resultLabel,
   SalesError,
   salesCall,
   salesErrorText,
+  statusLabel,
   telHref,
   type MineItem,
   type OfficeItem,
@@ -20,13 +25,18 @@ import {
 } from '@/lib/sales'
 import { useVisiblePoll } from '@/lib/useVisiblePoll'
 import { beep, isMuted, setMuted, unlockAudio } from '@/lib/salesBeep'
+import { downloadXlsx } from '@/lib/xlsx'
+import { signOut, useAuth } from '@/store/useAuth'
+import { PartTimeEnded } from '@/screens/PartTime'
 
 /* ------------------------------------------------------------------ *
  * 销售室
  *
  * 上面是舞台（3D 办公室，见 SalesStage；画不了就是 6 个座位格子），
- * 坐下之后下面才有池子和「我的顾客」。池子里只有项目和多久 ——
- * 号码只在「我的顾客」里出现（服务端也只在坐着的时候给）。
+ * 坐下之后下面才有「我的顾客」和池子。池子只显示还有几个：点「拿一个」
+ * 由系统发（Meta 新来的先）。号码只在「我的顾客」里出现（服务端也只在坐着的时候给）。
+ * 拿过的号码放回池之后还留在「我的顾客」里，可以继续报结果；
+ * 别的 agent 约到了（APPT）就变黄色，不能再报。坐着可以把号码下载成 Excel。
  * 站起来之后手上还有的顾客照样列出来（没有号码），可以报结果、放回池子。
  * 池子里来了新顾客「叮」一声（碰过页面之后才响；可以静音，记在这台机器上）。
  * ------------------------------------------------------------------ */
@@ -34,7 +44,11 @@ import { beep, isMuted, setMuted, unlockAudio } from '@/lib/salesBeep'
 const POLL_MS = 10_000
 const RESULTS: Result[] = ['npu', 'followup', 'appt', 'not_interested', 'others']
 
-export function SalesRoom({ officeId }: { officeId: string }) {
+/**
+ * standalone：part time 登录进来的（整个 App 只有这一屏）——没有返回，右上角是退出；
+ * link 过期 / 被移出就换成说明那一屏。
+ */
+export function SalesRoom({ officeId, standalone = false }: { officeId: string; standalone?: boolean }) {
   const t = useT()
   const back = useNav((s) => s.back)
   const replace = useNav((s) => s.replace)
@@ -43,8 +57,14 @@ export function SalesRoom({ officeId }: { officeId: string }) {
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [muted, setMutedState] = useState(isMuted)
-  /* 上一轮池子里有哪些（null = 还没坐着读过，第一轮不响） */
-  const poolSeen = useRef<Set<string> | null>(null)
+  /* part time：link 过期 / 被移出了 */
+  const [ended, setEnded] = useState<string | null>(null)
+  /* 在办公室里走来走去（舞台铺满屏幕）；walkFrom：从几号座位站起来的 */
+  const [walking, setWalking] = useState(false)
+  const [walkFrom, setWalkFrom] = useState<number | null>(null)
+  const myId = useAuth().session?.user.id ?? null
+  /* 上一轮池子里有几个（null = 还没坐着读过，第一轮不响） */
+  const poolSeen = useRef<number | null>(null)
 
   /* 这一轮之后有没有碰过屏幕：poll 带上 active，服务端靠它判断 idle */
   const touched = useRef(false)
@@ -75,10 +95,14 @@ export function SalesRoom({ officeId }: { officeId: string }) {
   const fail = useCallback(
     (e: unknown) => {
       const code = e instanceof SalesError ? e.code : 'network'
+      if (standalone && (code === 'expired' || code === 'not-member' || code === 'auth')) {
+        setEnded(code)
+        return
+      }
       setMsg(salesErrorText(code))
-      if (code === 'not-member') replace({ name: 'offices' })
+      if (code === 'not-member' || code === 'expired') replace({ name: 'offices' })
     },
-    [replace],
+    [replace, standalone],
   )
 
   /*
@@ -91,8 +115,8 @@ export function SalesRoom({ officeId }: { officeId: string }) {
     seated.current = r.mySeat !== null
     if (r.mySeat === null) poolSeen.current = null
     else {
-      if (newPoolIds(poolSeen.current, r.pool).length > 0) beep()
-      poolSeen.current = new Set(r.pool.map((p) => p.id))
+      if (poolGrew(poolSeen.current, r.poolCount)) beep()
+      poolSeen.current = r.poolCount
     }
     setRoom(r)
   }, [])
@@ -139,10 +163,42 @@ export function SalesRoom({ officeId }: { officeId: string }) {
   )
 
   const sit = (seat: number) => act('sit', { seat })
-  const claim = (leadId: string) =>
-    act('claim', { leadId }, (r) => ({ ...r, pool: r.pool.filter((p) => p.id !== leadId) }))
+  /* 站起来：让出座位（别人可以坐），人物从椅子后面开始走 */
+  const standUp = () => {
+    const from = room?.mySeat ?? null
+    setWalkFrom(from)
+    setWalking(true)
+    void act('stand', {}, (r) => ({
+      ...r,
+      mySeat: null,
+      poolCount: 0,
+      seats: r.seats.map((s) => (s.me ? { ...s, name: null, me: false } : s)),
+    }))
+  }
+  /* 走到空座位旁边点「坐下」 */
+  const sitFromWalk = (seat: number) => {
+    setWalking(false)
+    void sit(seat)
+  }
+  /* 拿一个：系统发哪条服务端说了算，画面只先把池子的数减一 */
+  const claim = () => act('claim', {}, (r) => ({ ...r, poolCount: Math.max(0, r.poolCount - 1) }))
+  /* 放回池：还留在「我的顾客」里（拿过的照样能跟进），只是不在手上了 */
   const release = (leadId: string) =>
-    act('release', { leadId }, (r) => ({ ...r, mine: r.mine.filter((m) => m.id !== leadId) }))
+    act('release', { leadId }, (r) => ({
+      ...r,
+      mine: r.mine.map((m) => (m.id === leadId ? { ...m, status: 'back' as const, until: null } : m)),
+    }))
+  /* 下载 Excel：先叫服务端登记（谁下载了哪些），成功了才在手机上生成文件 */
+  const download = async (items: MineItem[]) => {
+    const withPhone = items.filter((m) => m.phone)
+    if (withPhone.length === 0) return
+    try {
+      await salesCall('export', { officeId, leadIds: withPhone.map((m) => m.id) })
+      downloadXlsx(exportRows(withPhone), exportFileName(Date.now(), items.length === 1 ? withPhone[0] : undefined), 'Leads')
+    } catch (e) {
+      if (alive.current) fail(e)
+    }
+  }
   /*
    * 点了号码 → 去拨号，App 跑到后台、没有心跳：先叫服务端把座位留着（45 分钟）。
    * 不等它回来（拨号不能卡住）；失败也不管，最坏就是照平常规则 2 分钟后让座。
@@ -170,9 +226,21 @@ export function SalesRoom({ officeId }: { officeId: string }) {
   const firstFree = room?.seats.find((s) => s.name === null)?.seat ?? null
   const mine = room?.mine ?? []
 
+  if (ended) return <PartTimeEnded code={ended === 'auth' ? 'expired' : ended} />
+
   return (
     <Screen>
-      <TopBar title={t('销售部', 'Sales room')} onBack={back} />
+      <TopBar
+        title={t('销售部', 'Sales room')}
+        onBack={standalone ? undefined : back}
+        right={
+          standalone ? (
+            <Button size="sm" variant="tertiary" onClick={() => void signOut()}>
+              {t('退出', 'Sign out')}
+            </Button>
+          ) : undefined
+        }
+      />
       <Body className="space-y-4">
         {!room ? (
           <p className="text-ink-500 text-sm">{t('读取中…', 'Loading…')}</p>
@@ -182,6 +250,19 @@ export function SalesRoom({ officeId }: { officeId: string }) {
               seats={room.seats}
               scene={room.scene}
               legacyFull={room.legacyFull === true}
+              walk={{
+                officeId,
+                me: myId ? { id: myId, name: room.myName ?? '' } : null,
+                active: walking,
+                startSeat: walkFrom,
+                freeSeats: room.seats.filter((s) => s.name === null).map((s) => s.seat),
+                start:
+                  room.mySeat !== null
+                    ? { label: t('🚶 站起来', '🚶 Stand up'), onClick: standUp, disabled: busy }
+                    : { label: t('🚶 走走', '🚶 Walk around'), onClick: () => (setWalkFrom(null), setWalking(true)), disabled: busy },
+                onSit: sitFromWalk,
+                onExit: () => setWalking(false),
+              }}
               seatAction={(s) =>
                 room.mySeat === null && s.seat === firstFree ? (
                   <Button size="sm" variant="primary" disabled={busy} onClick={() => sit(s.seat)}>
@@ -212,12 +293,25 @@ export function SalesRoom({ officeId }: { officeId: string }) {
             {room.mySeat === null && mine.length > 0 && (
               <>
                 <Reminders room={room} />
-                <SectionTitle>{t(`还在我手上 ${mine.length}`, `Still mine ${mine.length}`)}</SectionTitle>
-                <p className="text-ink-500 text-sm">
-                  {t('坐下才看得到号码；没坐着也可以报结果、放回池子', 'Sit down to see the numbers. You can still record a result or put one back.')}
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <SectionTitle>{t(`我的顾客 ${room.heldCount}/${room.maxHeld}`, `My customers ${room.heldCount}/${room.maxHeld}`)}</SectionTitle>
+                  {mine.some((m) => m.phone) && (
+                    <Button size="sm" variant="tertiary" disabled={busy} onClick={() => void download(mine)}>
+                      {t('⬇️ 下载全部', '⬇️ Download all')}
+                    </Button>
+                  )}
+                </div>
+                <p className="text-ink-500 text-sm">{t('坐下才能拿新号码', 'Take a seat to get new numbers')}</p>
                 {mine.map((m) => (
-                  <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onReport={(b) => report(m, b)} onCall={() => startCall(m.id)} />
+                  <MineCard
+                    key={m.id}
+                    lead={m}
+                    busy={busy}
+                    onRelease={() => release(m.id)}
+                    onReport={(b) => report(m, b)}
+                    onCall={() => startCall(m.id)}
+                    onDownload={() => void download([m])}
+                  />
                 ))}
               </>
             )}
@@ -238,35 +332,46 @@ export function SalesRoom({ officeId }: { officeId: string }) {
                 </div>
                 <Reminders room={room} />
 
-                <SectionTitle>{t(`我的顾客 ${mine.length}/5`, `My customers ${mine.length}/5`)}</SectionTitle>
+                <div className="flex items-center justify-between gap-2">
+                  <SectionTitle>{t(`我的顾客 ${room.heldCount}/${room.maxHeld}`, `My customers ${room.heldCount}/${room.maxHeld}`)}</SectionTitle>
+                  {mine.some((m) => m.phone) && (
+                    <Button size="sm" variant="tertiary" disabled={busy} onClick={() => void download(mine)}>
+                      {t('⬇️ 下载全部', '⬇️ Download all')}
+                    </Button>
+                  )}
+                </div>
                 {mine.length === 0 ? (
-                  <EmptyState icon="📞" title={t('手上还没有顾客', 'No customers yet')} hint={t('从下面的池子拿', 'Take one from the pool below')} />
+                  <EmptyState icon="📞" title={t('手上还没有顾客', 'No customers yet')} hint={t('点下面「拿一个」', 'Tap “Take one” below')} />
                 ) : (
                   mine.map((m) => (
-                    <MineCard key={m.id} lead={m} busy={busy} onRelease={() => release(m.id)} onReport={(b) => report(m, b)} onCall={() => startCall(m.id)} />
+                    <MineCard
+                      key={m.id}
+                      lead={m}
+                      busy={busy}
+                      onRelease={() => release(m.id)}
+                      onReport={(b) => report(m, b)}
+                      onCall={() => startCall(m.id)}
+                      onDownload={() => void download([m])}
+                    />
                   ))
                 )}
 
-                <SectionTitle>{t(`池子 ${room.pool.length}`, `Pool ${room.pool.length}`)}</SectionTitle>
-                {room.pool.length === 0 ? (
-                  <EmptyState icon="🫙" title={t('池子是空的', 'The pool is empty')} />
-                ) : (
-                  <div className="space-y-2">
-                    {room.pool.map((p) => (
-                      <Card key={p.id}>
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="truncate font-medium">{p.project || t('（没写项目）', '(no project)')}</p>
-                            <p className="text-ink-500 text-sm">{ageText(p.ageMin)}</p>
-                          </div>
-                          <Button size="sm" variant="primary" disabled={busy} onClick={() => claim(p.id)}>
-                            {t('拿', 'Take')}
-                          </Button>
-                        </div>
-                      </Card>
-                    ))}
-                  </div>
-                )}
+                <SectionTitle>{t('池子', 'Pool')}</SectionTitle>
+                <Card className="flex items-center justify-between gap-3">
+                  <p className="text-ink-700 text-sm">
+                    {room.poolCount === 0
+                      ? t('池子里没有能给你的号码', 'Nothing in the pool for you')
+                      : t(`还有 ${room.poolCount} 个号码`, `${room.poolCount} number(s) waiting`)}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy || room.poolCount === 0 || room.heldCount >= room.maxHeld}
+                    onClick={() => void claim()}
+                  >
+                    {t('拿一个', 'Take one')}
+                  </Button>
+                </Card>
               </>
             )}
           </>
@@ -307,6 +412,7 @@ function MineCard({
   onRelease,
   onReport,
   onCall,
+  onDownload,
 }: {
   lead: MineItem
   busy: boolean
@@ -315,20 +421,20 @@ function MineCard({
   onCall: () => void
   /** 报结果（画面先改，错了会弹提示、再读回真的样子） */
   onReport: (body: Record<string, unknown>) => Promise<void>
+  /** 下载这一条（有号码才有） */
+  onDownload?: () => void
 }) {
   const t = useT()
   const [pick, setPick] = useState<Result | null>(null)
-  const [followOn, setFollowOn] = useState('')
   const [date, setDate] = useState('')
   const [time, setTime] = useState('')
   const [note, setNote] = useState('')
   const [sending, setSending] = useState(false)
-  const choices = followOnChoices(Date.now())
+  const locked = lead.status === 'locked'
 
   async function submit() {
     if (!pick) return
     const body: Record<string, unknown> = { result: pick }
-    if (pick === 'followup') body.followOn = followOn
     if (pick === 'appt') {
       const at = apptAtMs(date, time)
       if (at !== null) body.apptAt = at
@@ -345,47 +451,76 @@ function MineCard({
     }
   }
 
+  /* 在手上的：还能留多久 */
+  let hint: string | null = null
+  if (lead.status === 'held' && lead.until !== null) {
+    const left = Math.max(0, Math.ceil((lead.until - Date.now()) / 60_000))
+    hint =
+      lead.result === null
+        ? t(`${ageText(left)}内要报结果，不然回池`, `Record a result within ${ageText(left)} or it goes back`)
+        : t(`还能留 ${ageText(left)}`, `Stays with you for ${ageText(left)}`)
+  } else if (lead.status === 'locked') {
+    /* 回池的不写「回池了」：自己照样跟进就好；只有被约走（锁住）要说 */
+    hint = statusLabel(lead.status)
+  }
+
+  function choose(r: Result) {
+    const next = pick === r ? null : r
+    setPick(next)
+    /* APPT：日期时间先填好（现在往后的整 15 分钟），要改再点开 */
+    if (next === 'appt' && (!date || !time)) {
+      const d = apptDefault(Date.now())
+      if (!date) setDate(d.date)
+      if (!time) setTime(d.time)
+    }
+  }
+
   return (
-    <Card className="space-y-3">
+    <Card className={cx('space-y-3', locked && 'border-warning-600/40 bg-warning-50')}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate font-medium">{lead.name || t('（没名字）', '(no name)')}</p>
           <p className="text-ink-500 truncate text-sm">{lead.project}</p>
+          {typeof lead.takenAt === 'number' && (
+            <p className="text-ink-500 text-xs">{t(`拿到：${takenText(lead.takenAt)}`, `Taken: ${takenText(lead.takenAt)}`)}</p>
+          )}
         </div>
-        {lead.result && <Pill tone="brand">{resultLabel(lead.result)}</Pill>}
+        <div className="flex shrink-0 items-center gap-2">
+          {lead.result && <Pill tone="brand">{resultLabel(lead.result)}</Pill>}
+          {onDownload && lead.phone && (
+            <Button size="sm" variant="tertiary" onClick={onDownload} aria-label={t('下载这个号码', 'Download this lead')}>
+              ⬇️
+            </Button>
+          )}
+        </div>
       </div>
+      {hint && <p className={cx('text-sm', locked ? 'text-warning-600 font-medium' : 'text-ink-500')}>{hint}</p>}
       {lead.phone && (
         <a href={telHref(lead.phone)} onClick={onCall} className="text-brand-600 block py-1 text-lg font-semibold">
           {lead.phone}
         </a>
       )}
-      <div className="flex flex-wrap gap-2">
-        {RESULTS.map((r) => (
-          <button
-            key={r}
-            onClick={() => setPick(pick === r ? null : r)}
-            className={cx(
-              'h-11 rounded-lg px-3 text-label',
-              pick === r ? 'bg-brand-solid text-on-brand font-semibold' : 'bg-fill text-ink-900 active:bg-fill-strong',
-            )}
-          >
-            {resultLabel(r)}
-          </button>
-        ))}
-      </div>
-
-      {pick === 'followup' && (
+      {!locked && (
         <div className="flex flex-wrap gap-2">
-          {choices.map((d, i) => (
+          {RESULTS.map((r) => (
             <button
-              key={d}
-              onClick={() => setFollowOn(d)}
-              className={cx('h-11 rounded-lg px-3 text-label', followOn === d ? 'bg-brand-100 text-brand-600 font-semibold' : 'bg-fill')}
+              key={r}
+              onClick={() => choose(r)}
+              className={cx(
+                'h-11 rounded-lg px-3 text-label',
+                pick === r ? 'bg-brand-solid text-on-brand font-semibold' : 'bg-fill text-ink-900 active:bg-fill-strong',
+              )}
             >
-              {i === 0 ? t('今天', 'Today') : d.slice(5)}
+              {resultLabel(r)}
             </button>
           ))}
         </div>
+      )}
+
+      {(pick === 'followup' || pick === 'others') && (
+        <p className="text-ink-500 text-sm">
+          {t(`跟进 3 天：${followDay(Date.now()).slice(5)} 提醒你`, `Follow up for 3 days: reminder on ${followDay(Date.now()).slice(5)}`)}
+        </p>
       )}
       {pick === 'appt' && (
         <div className="flex gap-2">
@@ -406,7 +541,6 @@ function MineCard({
           block
           disabled={
             sending ||
-            (pick === 'followup' && !followOn) ||
             (pick === 'appt' && apptAtMs(date, time) === null) ||
             (pick === 'others' && !note.trim())
           }
@@ -416,9 +550,11 @@ function MineCard({
         </Button>
       )}
 
-      <Button size="sm" variant="tertiary" disabled={busy} onClick={onRelease}>
-        {t('放回池子', 'Put back')}
-      </Button>
+      {lead.status === 'held' && (
+        <Button size="sm" variant="tertiary" disabled={busy} onClick={onRelease}>
+          {t('放回池子', 'Put back')}
+        </Button>
+      )}
     </Card>
   )
 }

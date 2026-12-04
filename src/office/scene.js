@@ -6,7 +6,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 const H = 3.6; // wall height (high ceilings)
 const T = 0.22; // wall thickness
 const U = H + 0.3; // level of the upper floor (work); the ground floor (fun) is at 0
-const colliders = []; // {minX,maxX,minZ,maxZ,floor} for walk mode
+const colliders = []; // {minX,maxX,minZ,maxZ,floor,wall} for walk mode (wall: full height, blocks the follow camera too)
 // The staircase: from the ground at z = STAIR.zBot up to the upper floor at z = STAIR.zTop
 const STAIR = { x1: 16, x2: 18.6, zTop: 4.5, zBot: 12.5 };
 
@@ -176,7 +176,8 @@ const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-re
 let remote = false;
 const own = (url) => (remote ? null : url);
 // Base office (remote mode unless init opts.full, i.e. the leader's offices.legacy_full): rooms, desks and chairs only —
-// the downstairs fun rooms stay empty, no reading corner, terrace, car or pets, and the agents only take breaks
+// the downstairs fun rooms stay empty, no reading corner or pets, and the agents only take breaks (the terrace and car are
+// outside, open in every office: people walk out there)
 // upstairs. The local office page always gets the full office.
 let full = true;
 let abort = null, resizeObs = null; // window listeners + size watcher of the current init(), undone by dispose()
@@ -185,17 +186,17 @@ FLOORS[1].position.y = U;
 const LIGHTS = [[], []]; // lamps per floor: only the floor being looked at is lit
 let root = null, curFloor = 0; // where build() puts things
 let view = 2; // the floor being looked at: 2 = the whole building
-const shownFloor = (f) => (mode === 'walk' ? f === walk.floor : view === 2 || f === view);
+const shownFloor = (f) => (mode === 'walk' || mode === 'player' ? f === walk.floor : view === 2 || f === view);
 
 // ---------- helpers ----------
 const mat = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true, ...o });
-function box(w, h, d, m, x, y, z, parent = root, { cast = true, receive = true, collide = false } = {}) {
+function box(w, h, d, m, x, y, z, parent = root, { cast = true, receive = true, collide = false, wall = false } = {}) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), typeof m === 'number' ? mat(m) : m);
   mesh.position.set(x, y + h / 2, z);
   mesh.castShadow = cast;
   mesh.receiveShadow = receive;
   parent.add(mesh);
-  if (collide) colliders.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2, floor: curFloor });
+  if (collide) colliders.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2, floor: curFloor, wall });
   return mesh;
 }
 function floor(x1, z1, x2, z2, color) {
@@ -217,8 +218,8 @@ function wall(axis, fixed, a, b, gaps = [], m = WALL) {
     const s = cuts[i], e = cuts[i + 1];
     if (e - s < 0.05) continue;
     const len = e - s, mid = (s + e) / 2;
-    if (axis === 'x') box(len, H, T, m, mid, 0, fixed, root, { collide: true, cast: !m.transparent });
-    else box(T, H, len, m, fixed, 0, mid, root, { collide: true, cast: !m.transparent });
+    if (axis === 'x') box(len, H, T, m, mid, 0, fixed, root, { collide: true, wall: true, cast: !m.transparent });
+    else box(T, H, len, m, fixed, 0, mid, root, { collide: true, wall: true, cast: !m.transparent });
     if (m === GLASS) {
       const n = Math.floor(len / 2.5);
       for (let k = 1; k < n; k++) {
@@ -328,16 +329,16 @@ function build() {
   root = FLOORS[0];
   curFloor = 0;
   buildFun();
-  if (full) buildTerrace();
+  buildTerrace(); // outdoors is open in every office (people walk out there), only the fun rooms wait for full
   root = scene;
   buildCity();
-  if (full) buildCar();
+  buildCar();
   root = scene;
 
   // room signs (HTML labels)
   for (const [key, r] of Object.entries(ROOMS)) {
     if (!r.sign) continue;
-    if (!full && (r.floor === 0 || key === 'reading')) continue; // base office: those rooms are empty
+    if (!full && ((r.floor === 0 && key !== 'terrace') || key === 'reading')) continue; // base office: those rooms are empty
     const el = document.createElement('div');
     el.className = 'room-label tap';
     el.textContent = r.label;
@@ -1380,7 +1381,7 @@ const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
 
 // ---------- seated people (the RALLY sales room) ----------
 // Real property agents sitting at the sales seats. They are plain office workers — shirt, trousers, shoes, hair and
-// a lanyard with a name badge — never one of the hero looks above. Their look comes from the seat and the name, so
+// a lanyard with a name badge — never one of the hero looks above. Their look comes from the name, so
 // the same person looks the same on every phone.
 const humans = new Map(); // seat → { key, body, el, phase }
 const WORKER = {
@@ -1395,14 +1396,9 @@ function nameHash(s) {
   return h >>> 0;
 }
 function makeWorker(seat, name, me) {
-  const h = nameHash(`${seat}:${name}`), at = (arr, k) => arr[(h >>> k) % arr.length];
-  const look = { shirt: at(WORKER.shirt, 0), pants: at(WORKER.pants, 5), boots: 0x1b1b1b, skin: at(WORKER.skin, 9), hair: at(WORKER.hair, 13), long: (h >>> 17) % 3 === 0, start: seat.p };
-  const body = makePerson(`human:${seat.seat}`, look);
-  const lanyard = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.3, 0.012), mat(me ? 0x1f8a4c : 0x2f6fd6));
-  lanyard.position.set(0, 1.35, 0.146);
-  const badge = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.14, 0.016), mat(0xf7f7f5));
-  badge.position.set(0, 1.15, 0.15);
-  body.g.add(lanyard, badge);
+  // the look comes from the name, so the same person looks the same seated and walking (players below)
+  const body = makePerson(`human:${seat.seat}`, workerLook(name || String(seat.seat), seat.p));
+  badge(body, me);
   // seated at the desk, like an agent at work (see animate)
   body.g.position.set(seat.p[0], U - 0.4, seat.p[1]);
   body.g.rotation.y = seat.face;
@@ -2517,12 +2513,313 @@ function walkStep(dt) {
 // being looked at keeps its lamps on. Walking inside shows and lights both.
 function setView(f) {
   view = f;
-  const all = mode === 'walk';
+  const all = inside();
   FLOORS[1].visible = all || f !== 0; // daylight whole view: no lamps needed
   for (const l of LIGHTS[0]) l.visible = all || f === 0;
   for (const l of LIGHTS[1]) l.visible = all || f === 1;
 }
 const floorOf = (y) => (y > U / 2 ? 1 : 0);
+
+// ---------- players (the RALLY sales room: people walking around with a joystick) ----------
+// startPlayer() stands "me" up in the office as a person the page steers with playerStick(x, y) — a joystick,
+// up = away from the camera — and the camera follows from behind (drag to turn it). Everyone else walking comes
+// from setPlayers(): their last spot as sent over the network, and they glide there. playerSay / playerEmote /
+// playerAct put a bubble or a move on anyone, me included. Needs no office server.
+const players = new Map(); // id -> walker (see newWalker)
+let me = null; // my walker, plus x / y / z / floor / yaw / stick
+export const PLAYER_ACTS = { wave: 2.6, dance: 6, jump: 1.2, sit: Infinity }; // seconds a move lasts
+// Two ways to watch me walk: 'follow' = just behind my back, 'top' = high above (the whole room around me, like the
+// overview). The joystick works the same in both: up = away from the camera.
+let pview = 'top';
+let topDist = 16; // 'top': how far up the camera is (pinch / wheel / + − zoom it)
+const TOP_MIN = 7, TOP_MAX = 34;
+const inside = () => mode === 'walk' || mode === 'player';
+function workerLook(key, start) {
+  const h = nameHash(key), at = (arr, k) => arr[(h >>> k) % arr.length];
+  return { shirt: at(WORKER.shirt, 0), pants: at(WORKER.pants, 5), boots: 0x1b1b1b, skin: at(WORKER.skin, 9), hair: at(WORKER.hair, 13), long: (h >>> 17) % 3 === 0, start };
+}
+function badge(body, mine) {
+  const lanyard = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.3, 0.012), mat(mine ? 0x1f8a4c : 0x2f6fd6));
+  lanyard.position.set(0, 1.35, 0.146);
+  const card = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.14, 0.016), mat(0xf7f7f5));
+  card.position.set(0, 1.15, 0.15);
+  body.g.add(lanyard, card);
+}
+function newWalker(id, name, mine, at) {
+  const body = makePerson(`player:${id}`, workerLook(name || id, [at.x, at.z]));
+  badge(body, mine);
+  body.g.position.set(at.x, at.y, at.z);
+  body.g.rotation.y = at.yaw ?? Math.PI;
+  const el = document.createElement('div');
+  el.className = 'human-label walker' + (mine ? ' me' : '');
+  el.textContent = name || '…';
+  const bubble = document.createElement('div');
+  bubble.className = 'walk-bubble';
+  bubble.style.display = 'none';
+  labelsEl.append(el, bubble);
+  return { id, name, body, el, bubble, say: null, act: null, actT: 0, moving: false, phase: nameHash(id) % 7, to: { ...at }, baseY: at.y };
+}
+function dropWalker(w) {
+  if (!w) return;
+  w.el.remove();
+  w.bubble.remove();
+  scene?.remove(w.body.g);
+  w.body.g.traverse((o) => o.geometry?.dispose());
+}
+const finite = (n, lo, hi) => typeof n === 'number' && Number.isFinite(n) && n >= lo && n <= hi;
+/** Everyone else walking: [{ id, name, x, y, z, yaw, moving, act }]. Anyone left out is gone. Bad entries are skipped. */
+export function setPlayers(list = []) {
+  if (!scene) return;
+  const want = new Set();
+  for (const p of Array.isArray(list) ? list : []) {
+    if (!p || typeof p.id !== 'string' || p.id === me?.id) continue;
+    if (!finite(p.x, -60, 60) || !finite(p.z, -60, 80) || !finite(p.y, -1, U + 1) || !finite(p.yaw ?? 0, -100, 100)) continue;
+    const name = String(p.name ?? '').slice(0, 24);
+    want.add(p.id);
+    let w = players.get(p.id);
+    if (w && w.name !== name) {
+      dropWalker(w);
+      w = null;
+    }
+    if (!w) players.set(p.id, (w = newWalker(p.id, name, false, p)));
+    // far away (just arrived, or came back from somewhere): jump there instead of sliding through walls
+    if (Math.hypot(p.x - w.body.g.position.x, p.z - w.body.g.position.z) > 6) {
+      w.body.g.position.set(p.x, p.y, p.z);
+      w.baseY = p.y;
+    }
+    w.to = { x: p.x, y: p.y, z: p.z, yaw: p.yaw ?? w.to.yaw };
+    w.moving = !!p.moving;
+    const act = typeof p.act === 'string' && p.act in PLAYER_ACTS ? p.act : null;
+    if (act !== w.act && (act === 'sit' || !act)) setWalkerAct(w, act); // a lasting move seen late still shows
+  }
+  for (const [id, w] of [...players]) if (!want.has(id)) {
+    dropWalker(w);
+    players.delete(id);
+  }
+}
+const walkerOf = (id) => (me && me.id === id ? me : players.get(id));
+function setWalkerAct(w, act) {
+  w.act = act;
+  w.actT = elapsed;
+}
+/** A short line over someone's head for a few seconds. */
+export function playerSay(id, text) {
+  const w = walkerOf(id);
+  const s = String(text ?? '').trim().slice(0, 80);
+  if (w && s) w.say = { text: s, big: false, until: elapsed + 6 };
+}
+/** An emoji over someone's head. */
+export function playerEmote(id, emoji) {
+  const w = walkerOf(id);
+  const s = String(emoji ?? '').slice(0, 8);
+  if (w && s) w.say = { text: s, big: true, until: elapsed + 4 };
+}
+/** A move: wave / dance / jump / sit (sit lasts until they walk). */
+export function playerAct(id, act) {
+  const w = walkerOf(id);
+  if (w && act in PLAYER_ACTS) setWalkerAct(w, act);
+}
+function posePlayer(w, dt, t, baseY, moving) {
+  const { g, legL, legR, armL, armR, head } = w.body;
+  const sw = moving && !reduceMotion ? Math.sin(t * 9 + w.phase) * 0.55 : 0;
+  legL.rotation.x = sw;
+  legR.rotation.x = -sw;
+  armL.rotation.x = -sw * 0.8;
+  armR.rotation.x = sw * 0.8;
+  armL.rotation.z = armR.rotation.z = head.rotation.x = 0;
+  let y = baseY;
+  if (moving && w.act) w.act = null;
+  const k = t - w.actT, act = w.act;
+  if (act && k > PLAYER_ACTS[act]) w.act = null;
+  else if (act === 'wave') {
+    armR.rotation.x = -2.9;
+    armR.rotation.z = reduceMotion ? 0 : Math.sin(k * 10) * 0.35;
+  } else if (act === 'dance') {
+    const s = reduceMotion ? 0 : Math.sin(k * 6);
+    armL.rotation.x = -2.6 + s * 0.4;
+    armR.rotation.x = -2.6 - s * 0.4;
+    legL.rotation.x = s * 0.3;
+    legR.rotation.x = -s * 0.3;
+    y += reduceMotion ? 0 : Math.abs(Math.sin(k * 6)) * 0.12;
+    if (!reduceMotion) g.rotation.y += dt * 1.6;
+  } else if (act === 'jump') {
+    y += reduceMotion ? 0 : Math.max(0, Math.sin((k / PLAYER_ACTS.jump) * Math.PI)) * 0.6;
+    armL.rotation.x = armR.rotation.x = -2.8;
+  } else if (act === 'sit') {
+    y -= 0.74; // on the floor, legs out in front
+    legL.rotation.x = legR.rotation.x = -Math.PI / 2;
+    armL.rotation.x = armR.rotation.x = -0.4;
+  }
+  g.position.y = y;
+}
+function showWalker(w, t) {
+  const g = w.body.g;
+  const shown = shownFloor(floorOf(w.to.y ?? g.position.y));
+  g.visible = shown;
+  if (!shown) {
+    w.el.style.display = w.bubble.style.display = 'none';
+    return;
+  }
+  const head = g.position.clone();
+  head.y += (w.act === 'sit' ? 1.6 : 2.35);
+  place(w.el, head, inside() ? 30 : 1000);
+  const talking = w.say && w.say.until > t;
+  if (!talking) {
+    w.bubble.style.display = 'none';
+    return;
+  }
+  if (w.bubble.textContent !== w.say.text) w.bubble.textContent = w.say.text;
+  w.bubble.classList.toggle('big', w.say.big);
+  head.y += 0.45;
+  place(w.bubble, head, inside() ? 30 : 1000);
+}
+function stepOthers(dt, t) {
+  for (const w of players.values()) {
+    const g = w.body.g, to = w.to;
+    const k = Math.min(1, dt * 6);
+    const dx = to.x - g.position.x, dz = to.z - g.position.z;
+    const gliding = Math.hypot(dx, dz) > 0.05;
+    g.position.x += dx * k;
+    g.position.z += dz * k;
+    if (gliding || w.moving) g.rotation.y += angleDelta(g.rotation.y, to.yaw) * Math.min(1, dt * 10);
+    w.baseY += (to.y - w.baseY) * k; // ground height (stairs); a move's lift goes on top in posePlayer
+    posePlayer(w, dt, t, w.baseY, w.moving || gliding);
+    showWalker(w, t);
+  }
+}
+// The follow camera only stops at walls (and the building's edge upstairs): it looks over desks and chairs.
+function camBlocked(x, z, f) {
+  if (onStairs(x, z)) return false;
+  if (x < -19.7 || x > 19.7 || z < -13.7 || z > 45) return true;
+  if (z > 13.7 && (f === 1 || (z < 14.3 && (x < 6.3 || x > 8.7)))) return true;
+  return colliders.some((c) => c.wall && c.floor === f && x > c.minX - 0.2 && x < c.maxX + 0.2 && z > c.minZ - 0.2 && z < c.maxZ + 0.2);
+}
+function playerStep(dt, t) {
+  const k = walk.keys;
+  let sx = me.stick.x + (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0);
+  let sy = me.stick.y + (k.has('w') || k.has('arrowup') ? 1 : 0) - (k.has('s') || k.has('arrowdown') ? 1 : 0);
+  const mag = Math.min(1, Math.hypot(sx, sy));
+  me.moving = mag > 0.12;
+  if (me.moving) {
+    const n = Math.hypot(sx, sy);
+    sx /= n;
+    sy /= n;
+    const fx = Math.sin(walk.yaw), fz = Math.cos(walk.yaw);
+    const vx = fx * sy - fz * sx, vz = fz * sy + fx * sx;
+    const sp = (k.has('shift') ? 5 : 3.2) * mag * dt;
+    if (!blocked(me.x + vx * sp, me.z, me.floor)) me.x += vx * sp;
+    if (!blocked(me.x, me.z + vz * sp, me.floor)) me.z += vz * sp;
+    me.yaw += angleDelta(me.yaw, Math.atan2(vx, vz)) * Math.min(1, dt * 12);
+  }
+  let y = me.floor ? U : 0;
+  if (onStairs(me.x, me.z)) {
+    y = stairY(me.z);
+    me.floor = y > U / 2 ? 1 : 0;
+  }
+  me.y = y;
+  walk.floor = me.floor;
+  const g = me.body.g;
+  g.position.x = me.x;
+  g.position.z = me.z;
+  if (me.act !== 'dance') g.rotation.y = me.yaw;
+  me.to = { x: me.x, y, z: me.z, yaw: me.yaw };
+  posePlayer(me, dt, t, y, me.moving);
+  const fx = Math.sin(walk.yaw), fz = Math.cos(walk.yaw);
+  if (pview === 'top') {
+    // camera: high above and a bit behind; downstairs the upper floor is lifted off so I stay in sight
+    FLOORS[1].visible = me.floor === 1;
+    walkOnly.visible = false;
+    const tilt = 0.55 + (walk.pitch + 0.5) * 0.45; // drag up / down: steeper or flatter
+    const want = new THREE.Vector3(me.x - fx * topDist * tilt, y + topDist, me.z - fz * topDist * tilt);
+    if (me.snap) {
+      camera.position.copy(want);
+      me.snap = false;
+    } else camera.position.lerp(want, Math.min(1, dt * 5));
+    camera.lookAt(me.x, y + 0.6, me.z);
+    showWalker(me, t);
+    return;
+  }
+  FLOORS[1].visible = true;
+  walkOnly.visible = true;
+  // camera: behind and above me, pulled in when a wall is in the way
+  let d = 4.4;
+  for (let s = 0.4; s <= d; s += 0.2) {
+    if (camBlocked(me.x - fx * s, me.z - fz * s, me.floor)) {
+      d = Math.max(0.6, s - 0.35);
+      break;
+    }
+  }
+  const lift = Math.min(3.1, Math.max(0.9, 2.1 - walk.pitch * 2.2 + (4.4 - d) * 0.2));
+  const want = new THREE.Vector3(me.x - fx * d, y + lift, me.z - fz * d);
+  if (me.snap) {
+    camera.position.copy(want);
+    me.snap = false;
+  } else camera.position.lerp(want, Math.min(1, dt * 8));
+  camera.lookAt(me.x, y + 1.3, me.z);
+  showWalker(me, t);
+}
+/** Stand "me" up in the office: at sales seat `seat` (just behind the chair), or at the top of the sales room. */
+export function startPlayer({ id, name, seat } = {}) {
+  if (!scene || typeof id !== 'string') return;
+  stopPlayer(false);
+  const s = SALES_SEATS.find((x) => x.seat === seat);
+  const at = s ? { x: s.p[0], y: U, z: s.p[1] + 0.9 } : { x: NODES.ws[0], y: U, z: NODES.ws[1] };
+  const yaw = s ? 0 : Math.PI; // up from a seat: turn round to the room (the camera goes between you and the desk)
+  players.get(id) && (dropWalker(players.get(id)), players.delete(id));
+  me = Object.assign(newWalker(id, String(name ?? '').slice(0, 24), true, { ...at, yaw }), { ...at, floor: 1, yaw, stick: { x: 0, y: 0 }, snap: true });
+  mode = 'player';
+  fly = null;
+  controls.enabled = false;
+  camera.fov = pview === 'top' ? 50 : 60;
+  camera.updateProjectionMatrix();
+  walkOnly.visible = pview !== 'top';
+  Object.assign(walk, { yaw, pitch: 0, floor: 1 });
+  setView(view);
+}
+/** Take "me" out of the office again and go back to looking from above. */
+export function stopPlayer(overview = true) {
+  if (me) {
+    dropWalker(me);
+    me = null;
+  }
+  if (overview && mode === 'player') setMode('overview');
+  FLOORS[1].visible = true; // 'top' view downstairs had lifted it off
+}
+/** 'follow' (behind my back) or 'top' (high above); with no argument just says which. Works before startPlayer too. */
+export function playerView(v) {
+  if (v !== 'follow' && v !== 'top') return pview;
+  if (v !== pview) {
+    pview = v;
+    walk.pitch = 0;
+    if (camera) {
+      camera.fov = v === 'top' ? 50 : 60;
+      camera.updateProjectionMatrix();
+    }
+    if (me) me.snap = false; // glide to the new spot
+  }
+  return pview;
+}
+/** 'top' view: +1 closer, −1 further (one step); the mouse wheel and a pinch do the same. */
+export function playerZoom(dir) {
+  topDist = Math.max(TOP_MIN, Math.min(TOP_MAX, topDist * (Number(dir) > 0 ? 0.8 : 1.25)));
+}
+/** The joystick: x right, y up (away from the camera), each −1…1. */
+export function playerStick(x, y) {
+  if (!me) return;
+  me.stick.x = Math.max(-1, Math.min(1, Number(x) || 0));
+  me.stick.y = Math.max(-1, Math.min(1, Number(y) || 0));
+}
+const r2 = (n) => Math.round(n * 100) / 100;
+/** Where I am, to send to the others; null when I'm not walking. */
+export function playerState() {
+  if (!me) return null;
+  return { x: r2(me.x), y: r2(me.y), z: r2(me.z), yaw: r2(me.yaw), moving: me.moving, act: me.act };
+}
+/** The sales seat I'm standing next to (1–6), or null. */
+export function nearSeat() {
+  if (!me || me.floor !== 1) return null;
+  return SALES_SEATS.find((s) => Math.hypot(me.x - s.p[0], me.z - s.p[1]) < 1.6)?.seat ?? null;
+}
 
 // ---------- public API ----------
 export function init(container, labels, opts = {}) {
@@ -2577,13 +2874,40 @@ export function init(container, labels, opts = {}) {
   // click on a person
   const ray = new THREE.Raycaster();
   let down = null;
+  const touches = new Map(); // pinch to zoom the 'top' walking view
+  let pinch = null;
   renderer.domElement.addEventListener('pointerdown', (e) => {
     down = { x: e.clientX, y: e.clientY, yaw: walk.yaw, pitch: walk.pitch };
+    touches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (touches.size === 2) {
+      const [a, b] = [...touches.values()];
+      pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), dist: topDist };
+      down = null;
+    }
   });
+  const lift = (e) => {
+    touches.delete(e.pointerId);
+    if (touches.size < 2) pinch = null;
+  };
+  renderer.domElement.addEventListener('pointercancel', lift);
+  renderer.domElement.addEventListener('pointerup', lift);
+  renderer.domElement.addEventListener('wheel', (e) => {
+    if (mode !== 'player' || pview !== 'top') return;
+    e.preventDefault();
+    topDist = Math.max(TOP_MIN, Math.min(TOP_MAX, topDist * Math.exp(e.deltaY * 0.0015)));
+  }, { passive: false });
   renderer.domElement.addEventListener('pointermove', (e) => {
-    if (mode !== 'walk' || !down || !e.buttons) return;
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinch && touches.size === 2) {
+      const [a, b] = [...touches.values()];
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (d > 10) topDist = Math.max(TOP_MIN, Math.min(TOP_MAX, (pinch.dist * pinch.d) / d));
+      return;
+    }
+    if (!inside() || !down || !e.buttons) return;
     walk.yaw = down.yaw - (e.clientX - down.x) * 0.005;
-    walk.pitch = Math.max(-0.9, Math.min(0.9, down.pitch - (e.clientY - down.y) * 0.004));
+    const lim = mode === 'player' ? 0.5 : 0.9; // following me: don't swing the camera into the floor or ceiling
+    walk.pitch = Math.max(-lim, Math.min(lim, down.pitch - (e.clientY - down.y) * 0.004));
   });
   renderer.domElement.addEventListener('pointerup', (e) => {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return (down = null);
@@ -2600,7 +2924,7 @@ export function init(container, labels, opts = {}) {
     else onMedia(pic.object.userData.media.type, pic.object.userData.media.url);
   });
   addEventListener('keydown', (e) => {
-    if (mode !== 'walk' || e.target.closest?.('input,textarea')) return;
+    if (!inside() || e.target.closest?.('input,textarea')) return;
     walk.keys.add(e.key.toLowerCase());
     if (e.key.startsWith('Arrow')) e.preventDefault();
   }, { signal });
@@ -2644,7 +2968,9 @@ function loop() {
   stepPuffs(dt);
   stepScreens(t, dt);
   if (mode === 'walk') walkStep(dt);
-  else if (viewHeld.size) {
+  else if (mode === 'player') {
+    if (me) playerStep(dt, t);
+  } else if (viewHeld.size) {
     fly = null;
     viewStep(dt);
     controls.update();
@@ -2666,7 +2992,7 @@ function loop() {
     }
     const head = a.body.g.position.clone();
     head.y += a.hero ? HERO_H + 0.25 : 2.35;
-    place(a.el, head, mode === 'walk' ? 22 : 1000);
+    place(a.el, head, inside() ? 22 : 1000);
     a.el.dataset.state = a.state;
     const speaking = a.bubble && a.bubble.until > t;
     const line = speaking ? '💬 ' + a.bubble.text : a.say;
@@ -2687,19 +3013,21 @@ function loop() {
     }
     const head = hm.body.g.position.clone();
     head.y += 2.35;
-    place(hm.el, head, mode === 'walk' ? 22 : 1000);
+    place(hm.el, head, inside() ? 22 : 1000);
   }
   for (const r of roomLabels) {
-    if (mode === 'walk' || !(view === 2 ? r.floor === 1 || r.key === 'terrace' : r.floor === view)) r.el.style.display = 'none';
+    if (inside() || !(view === 2 ? r.floor === 1 || r.key === 'terrace' : r.floor === view)) r.el.style.display = 'none';
     else place(r.el, r.pos, 1000);
   }
   for (const p of pets) {
     const shown = shownFloor(floorOf(p.g.position.y));
     p.g.visible = shown;
     if (!shown) p.el.style.display = 'none';
-    else place(p.el, new THREE.Vector3(p.g.position.x, p.g.position.y + p.top + 0.15, p.g.position.z), mode === 'walk' ? 15 : 1000);
+    else place(p.el, new THREE.Vector3(p.g.position.x, p.g.position.y + p.top + 0.15, p.g.position.z), inside() ? 15 : 1000);
   }
-  const nowFloor = mode === 'walk' ? walk.floor : view;
+  stepOthers(dt, t);
+  if (me && mode !== 'player') showWalker(me, t);
+  const nowFloor = inside() ? walk.floor : view;
   if (nowFloor !== toldFloor) onFloor((toldFloor = nowFloor));
   renderer.render(scene, camera);
 }
@@ -2748,6 +3076,7 @@ export function update(state) {
 }
 
 export function focusRoom(key) {
+  if (mode === 'player') stopPlayer();
   if (mode === 'walk') setMode('overview');
   const r = ROOMS[key] ?? ROOMS.overview;
   setView(r.floor ?? 1);
@@ -2811,7 +3140,7 @@ export function petAction(id, act) {
 /** Fly the camera to a pet. */
 export function focusPet(id) {
   const p = pets.find((q) => q.def.id === id);
-  if (!p || mode === 'walk') return;
+  if (!p || inside()) return;
   const q = p.g.position, f = floorOf(q.y), y0 = f ? U : 0;
   setView(f);
   fly = { k: 0, fromPos: camera.position.clone(), fromTarget: controls.target.clone(), toPos: new THREE.Vector3(q.x + 3, y0 + 4.5, q.z + 4.5), toTarget: new THREE.Vector3(q.x, y0 + 0.4, q.z) };
@@ -2819,7 +3148,7 @@ export function focusPet(id) {
 
 export function focusAgent(id) {
   const a = agents[id];
-  if (!a || mode === 'walk') return;
+  if (!a || inside()) return;
   const p = a.body.g.position, f = floorOf(p.y), y0 = f ? U : 0;
   setView(f);
   fly = {
@@ -2910,6 +3239,10 @@ export function dispose() {
   abort = resizeObs = null;
   controls.dispose();
   for (const seat of [...humans.keys()]) dropHuman(seat);
+  for (const w of players.values()) dropWalker(w);
+  players.clear();
+  dropWalker(me);
+  me = null;
   for (const a of Object.values(agents)) a.el.remove();
   for (const id of Object.keys(agents)) delete agents[id];
   for (const x of [...pets, ...roomLabels]) x.el.remove();

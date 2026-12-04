@@ -6,6 +6,7 @@ import { initLang } from './lib/i18n'
 import { initErrorLog } from './lib/errorlog'
 import { clearUpdateMarker, healIfStale } from './lib/update'
 import { readInvite, rememberInvite, stripInvite } from './lib/invite'
+import { rememberPtToken } from './screens/PartTime'
 import './index.css'
 
 // 渲染之前先把主题和语言定下来 —— 否则深色的人先白闪一帧，
@@ -30,6 +31,9 @@ clearUpdateMarker()
  *
  * 存进 localStorage 再处理：中间可能要先登录，而登录会跳走再跳回来。
  */
+/* part time 的临时 link（#/pt/<token>）：一样先拿走、抹掉，App 再拿去换登录 */
+rememberPtToken()
+
 const invite = readInvite(window.location.href)
 if (invite) {
   rememberInvite(invite)
