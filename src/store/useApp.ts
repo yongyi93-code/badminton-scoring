@@ -281,6 +281,17 @@ type AppState = {
    * 判过一次，但队列里的人可能排了半小时。
    */
   approveJoin: (sessionId: string, playerId: string) => JoinResult
+  /**
+   * 开局的人直接把球群里的某个人加进名单，不用对方同意，也不走审批。
+   *
+   * 用在「我开了局，阿明说他要来，我先把他放进去」这种时候 ——
+   * 等他自己点进来，排场早就排过两轮了。
+   *
+   * 仍然挡两件事（和 joinSession 同一个理由）：人满了加不进；
+   * 他正在别的进行中球局里也加不进 —— 他只有一副身子。
+   * 他要是已经在申请队列里，就顺手从队列里拿掉（等于批准）。
+   */
+  hostAdd: (sessionId: string, playerId: string) => JoinResult
   /** 开局的人不批。就是把他从队列里拿掉，不留痕迹，也不通知 */
   rejectJoin: (sessionId: string, playerId: string) => void
   /**
@@ -708,6 +719,26 @@ export const useApp = create<AppState>()(
                   playerIds: x.playerIds.includes(playerId)
                     ? x.playerIds
                     : [...x.playerIds, playerId],
+                  pendingIds: x.pendingIds?.filter((id) => id !== playerId),
+                }
+              : x,
+          ),
+        }))
+        return 'joined'
+      },
+
+      hostAdd(sessionId, playerId) {
+        const session = get().sessions.find((x) => x.id === sessionId)
+        if (!session) return 'full'
+        if (session.playerIds.includes(playerId)) return 'joined'
+        if (isFull(session)) return 'full'
+        if (activeSessionOf(get().sessions, playerId)) return 'busy'
+        set((s) => ({
+          sessions: s.sessions.map((x) =>
+            x.id === sessionId
+              ? {
+                  ...x,
+                  playerIds: x.playerIds.includes(playerId) ? x.playerIds : [...x.playerIds, playerId],
                   pendingIds: x.pendingIds?.filter((id) => id !== playerId),
                 }
               : x,

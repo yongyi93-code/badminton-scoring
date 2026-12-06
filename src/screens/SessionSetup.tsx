@@ -820,7 +820,7 @@ export function SessionSetup() {
         <SectionTitle
           right={
             <button className="text-brand-600 text-xs" onClick={() => setAddOpen(true)}>
-              {t('+ 加客人', '+ Add a guest')}
+              {t('+ 加人', '+ Add')}
             </button>
           }
         >
@@ -834,8 +834,8 @@ export function SessionSetup() {
         */}
         <p className="text-ink-500 -mt-1 text-caption">
           {t(
-            '开局之后，装了 App 的球友在首页就能看到这一场，自己点进来加入。',
-            'Once you start, anyone with the app sees this session on their home screen and joins themselves.',
+            '装了 App 的球友可以自己从首页点进来；你也可以在「+ 加人」里直接把球群里的人加进来，不用等他们。',
+            'People with the app can join from their home screen — or tap “+ Add” to put club members straight in without waiting for them.',
           )}
         </p>
 
@@ -904,10 +904,12 @@ export function SessionSetup() {
         )}
       </BottomBar>
 
+      {/* 开局这一步，开的人就是开局的人：球群里有账号的人也能直接勾进来 */}
       <AddGuest
         open={addOpen}
         onClose={() => setAddOpen(false)}
         exclude={selected}
+        members
         onPick={(id) => setSelected((cur) => (cur.includes(id) ? cur : [...cur, id]))}
       />
     </Screen>
