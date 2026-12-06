@@ -365,7 +365,14 @@ Deno.serve(async (req) => {
     const id = body.id ?? body.record?.id
     console.log('收到:', kind, id)
 
-    if (!id || (kind !== 'message' && kind !== 'friend' && kind !== 'report' && kind !== 'feedback')) {
+    if (
+      !id ||
+      (kind !== 'message' &&
+        kind !== 'friend' &&
+        kind !== 'report' &&
+        kind !== 'feedback' &&
+        kind !== 'added')
+    ) {
       return reply({ skipped: 'not mine' })
     }
 
@@ -391,6 +398,80 @@ Deno.serve(async (req) => {
      * 但仍然不信请求体：回数据库把那一行读出来，只是这次读的是
      * 正文。伪造一个 id 最多让球主多收一条他本来就该看到的反馈。
      */
+    /*
+     * 被开局的人直接拉进了球局：只通知被拉的那一个人。
+     *
+     * 请求体只给两个 id（哪一场、哪个球员），其余全部回数据库读：
+     *   · 那一场在不在（records 里的 session 行）
+     *   · 调的人是不是开局的人（开局那个球员行的 ownerId 是不是他）
+     *   · 被拉的人是不是真的在名单上、和这一场是不是同一个球群
+     * 三条有一条不对就不推。否则任何人都能拿别人的球局去响陌生人的手机。
+     *
+     * 名单那一条有个时间差：客户端先把名单推上云端再调这里
+     * （flushNow），但万一还没到，这一条就会拒掉 —— 宁可少推一次，
+     * 不冒「谁都能推」的险。
+     */
+    if (kind === 'added') {
+      const playerId = typeof body.player === 'string' ? body.player : ''
+      const { data: srow, error: serr } = await admin
+        .from('records')
+        .select('data,club_id')
+        .eq('kind', 'session')
+        .eq('id', id)
+        .eq('deleted', false)
+        .maybeSingle()
+      if (serr) throw serr
+      const sess = srow?.data as
+        | { createdBy?: string; playerIds?: string[]; venue?: string; date?: string; time?: string }
+        | undefined
+      if (!sess || !sess.createdBy || !playerId) {
+        return reply({ skipped: 'no such session' })
+      }
+      if (!(sess.playerIds ?? []).includes(playerId) || playerId === sess.createdBy) {
+        console.log('他不在名单上（或者就是开局的人自己），跳过')
+        return reply({ skipped: 'not on the list' })
+      }
+
+      const { data: rows, error: perr } = await admin
+        .from('records')
+        .select('id,data,club_id')
+        .eq('kind', 'player')
+        .eq('deleted', false)
+        .in('id', [sess.createdBy, playerId])
+      if (perr) throw perr
+      const byId = new Map(
+        (rows ?? []).map((r: { id: string; data: { name?: string; ownerId?: string | null }; club_id: string }) => [
+          r.id,
+          r,
+        ]),
+      )
+      const host = byId.get(sess.createdBy)
+      const target = byId.get(playerId)
+      if (!host || host.data?.ownerId !== uid) {
+        console.log('不是开局的人，拒掉')
+        return reply({ error: '这一场不是你开的' }, 403)
+      }
+      if (!target?.data?.ownerId || target.club_id !== srow?.club_id) {
+        return reply({ skipped: 'target has no account here' })
+      }
+
+      const who = host.data?.name?.trim() ?? ''
+      const where = [sess.venue, sess.date, sess.time].filter(Boolean).join(' · ')
+      const r = await pushTo(
+        admin,
+        target.data.ownerId,
+        {
+          zh: who ? `${who} 把你加进了球局` : '你被加进了一场球局',
+          en: who ? `${who} added you to a session` : 'You were added to a session',
+        },
+        { zh: where || '点开看看', en: where || 'Tap to see it' },
+        `rally-added-${id}`,
+        './',
+      )
+      console.log('推完:', r.sent, '成功 /', r.failed, '失败')
+      return reply(r)
+    }
+
     if (kind === 'feedback') {
       const { data, error } = await admin
         .from('feedback')

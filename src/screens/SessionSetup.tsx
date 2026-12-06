@@ -20,7 +20,7 @@ import {
 import { PlayerRow } from '@/components/PlayerBits'
 import { AddGuest } from '@/components/AddGuest'
 import { nextHalfHour, todayISO } from '@/lib/format'
-import { notifyNewSession } from '@/lib/push'
+import { notifyAddedToSession, notifyNewSession } from '@/lib/push'
 import { buildSchedule, matchInput } from '@/lib/sessionFormat'
 import { progressByPlayer } from '@/lib/avatar'
 import { recentVenues, venueKey } from '@/lib/venues'
@@ -290,6 +290,16 @@ export function SessionSetup() {
 
     // 开局提醒：群里其他人手机上弹一条。推不出去不影响开局，见 notifyNewSession
     void notifyNewSession(session)
+    /*
+     * 开局时直接勾进来的球群成员（有账号、不是我自己）：各通知一声
+     * 「你被加进了球局」。没装 App 的客人没有手机可通知，跳过。
+     */
+    void notifyAddedToSession(
+      session.id,
+      session.playerIds.filter(
+        (id) => id !== meId && !!useApp.getState().players.find((p) => p.id === id)?.ownerId,
+      ),
+    )
 
     /*
      * 轮转赛开局就把整份赛程写成排队中的比赛，之后「排下一场」直接顶上去。
