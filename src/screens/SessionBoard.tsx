@@ -592,6 +592,7 @@ export function SessionBoard({ sessionId }: { sessionId: string }) {
   const kickPlayer = useApp((s) => s.kickPlayer)
   const approveJoin = useApp((s) => s.approveJoin)
   const rejectJoin = useApp((s) => s.rejectJoin)
+  const hostAdd = useApp((s) => s.hostAdd)
   const meId = useApp((s) => s.meId)
 
   const push = useNav((s) => s.push)
@@ -1894,14 +1895,28 @@ export function SessionBoard({ sessionId }: { sessionId: string }) {
       </Sheet>
 
       {/*
-        中途加人现在只加「没装 App 的人」。装了的球友会在自己首页看到
-        这一场，自己点进来 —— 不需要谁替他勾。
+        中途加人：没装 App 的客人谁都能加；球群里有账号的人只有
+        开局的人能直接拉进来（不用对方同意、不走审批），见 AddGuest。
       */}
       <AddGuest
         open={adding}
         onClose={() => setAdding(false)}
         exclude={[...attendingIds]}
-        onPick={addToSession}
+        members={iAmHost}
+        sessionId={sessionId}
+        onPick={(id) => {
+          const p = players.find((x) => x.id === id)
+          if (!p?.ownerId) return addToSession(id)
+          const r = hostAdd(sessionId, id)
+          setNotice(
+            r === 'joined'
+              ? t(`已经把 ${p.name} 加进来了`, `${p.name} is in`)
+              : r === 'busy'
+                ? t(`${p.name} 正在别的球局里，要他先退出那一场`, `${p.name} is in another session — they need to leave it first`)
+                : t('人满了，加不进来', 'The session is full'),
+          )
+          if (r === 'full') setAdding(false)
+        }}
       />
 
       {/* 换人：从等待区挑一个 */}

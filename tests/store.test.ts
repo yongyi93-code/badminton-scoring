@@ -970,3 +970,33 @@ describe('开局之后改私人局', () => {
     expect(after.private).toBe(true)
   })
 })
+
+describe('开局的人直接加人', () => {
+  beforeEach(() => useApp.getState().resetAll())
+
+  it('不用对方同意、不走审批；在申请队列里的顺手拿掉', () => {
+    const host = useApp.getState().addPlayer('开局的', 'M')
+    const friend = useApp.getState().addPlayer('阿明', 'M')
+    useApp.setState({ meId: host.id })
+    const s = newSession(draft({ playerIds: [host.id], approval: true } as Partial<SessionDraft>))
+    useApp.getState().updateSession(s.id, { createdBy: host.id, pendingIds: [friend.id] })
+    expect(useApp.getState().hostAdd(s.id, friend.id)).toBe('joined')
+    const now = useApp.getState().sessions.find((x) => x.id === s.id)!
+    expect(now.playerIds).toContain(friend.id)
+    expect(now.pendingIds ?? []).not.toContain(friend.id)
+  })
+
+  it('人满、或者他在别的进行中球局里，都加不进', () => {
+    const host = useApp.getState().addPlayer('开局的', 'M')
+    const other = useApp.getState().addPlayer('别人', 'M')
+    const busy = useApp.getState().addPlayer('在别处', 'M')
+    const late = useApp.getState().addPlayer('迟到', 'M')
+    useApp.setState({ meId: other.id })
+    newSession(draft({ playerIds: [other.id, busy.id] }))
+    useApp.setState({ meId: host.id })
+    const s = newSession(draft({ playerIds: [host.id] }))
+    expect(useApp.getState().hostAdd(s.id, busy.id)).toBe('busy')
+    useApp.getState().updateSession(s.id, { maxPlayers: 1 })
+    expect(useApp.getState().hostAdd(s.id, late.id)).toBe('full')
+  })
+})
