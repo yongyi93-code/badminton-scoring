@@ -34,6 +34,7 @@ import {
 } from '@/components/ui'
 import { Avatar } from '@/components/PlayerBits'
 import { AddGuest } from '@/components/AddGuest'
+import { notifyAddedToSession } from '@/lib/push'
 import { VenueAddressLine } from '@/components/VenueAddress'
 import { Announcements } from '@/components/Announcements'
 import { ShareSessionButton } from '@/components/ShareSession'
@@ -1908,9 +1909,10 @@ export function SessionBoard({ sessionId }: { sessionId: string }) {
           const p = players.find((x) => x.id === id)
           if (!p?.ownerId) return addToSession(id)
           const r = hostAdd(sessionId, id)
+          if (r === 'joined') void notifyAddedToSession(sessionId, [id])
           setNotice(
             r === 'joined'
-              ? t(`已经把 ${p.name} 加进来了`, `${p.name} is in`)
+              ? t(`已经把 ${p.name} 加进来了，会通知他`, `${p.name} is in — they’ll get a notification`)
               : r === 'busy'
                 ? t(`${p.name} 正在别的球局里，要他先退出那一场`, `${p.name} is in another session — they need to leave it first`)
                 : t('人满了，加不进来', 'The session is full'),

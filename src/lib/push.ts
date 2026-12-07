@@ -380,6 +380,35 @@ export async function notifyNewSession(session: Session): Promise<void> {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * 开局的人把某人直接拉进了局：通知被拉的那一个人
+ *
+ * 服务端（notify-social 的 'added' 那一支）只认两个 id，其余回数据库
+ * 核对：这一场在不在、你是不是开局的人、他是不是在名单上。所以要先把
+ * 名单推上云端（flushNow），不然它查到的还是没有他的那份，会拒掉。
+ *
+ * flushNow 用动态 import：sync 那边 import 了整个 store，这个文件被
+ * 很多地方引用，静态引进来会把同步链路拖进每一个用到推送的模块。
+ *
+ * 推不出去不影响加人 —— 他已经在名单上了，打开 App 就看得到。
+ * ------------------------------------------------------------------ */
+export async function notifyAddedToSession(sessionId: string, playerIds: string[]): Promise<void> {
+  if (!supabase || playerIds.length === 0) return
+  try {
+    const { flushNow } = await import('./sync')
+    await flushNow()
+    await Promise.all(
+      playerIds.map((player) =>
+        supabase!.functions.invoke('notify-social', {
+          body: { kind: 'added', id: sessionId, player },
+        }),
+      ),
+    )
+  } catch (e) {
+    console.warn('「你被加进球局」的提醒没发出去:', e)
+  }
+}
+
 /**
  * 语言换了，把订阅上那一栏也改过来。
  *

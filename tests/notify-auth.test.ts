@@ -206,3 +206,44 @@ describe('notify-session：谁调得动', () => {
     expect(fake.pushed.map((p) => p.endpoint)).toEqual(['ep-bob'])
   })
 })
+
+describe('notify-social：被开局的人拉进球局', () => {
+  const load社 = () => load('../../supabase/functions/notify-social/index.ts')
+  const withSession = (playerIds: string[], createdBy = 'p-alice', club = 'c1') => {
+    for (const r of fake.db.records) (r as { club_id?: string }).club_id = 'c1'
+    fake.db.records.push({
+      kind: 'session',
+      id: 's1',
+      deleted: false,
+      club_id: club,
+      data: { createdBy, playerIds, venue: '城中馆', date: '2026-12-06', time: '20:00' },
+    } as never)
+  }
+
+  it('开局的人推得动，推给被拉的人，写着谁拉的、在哪', async () => {
+    withSession(['p-alice', 'p-bob'])
+    expect(await post(await load社(), { kind: 'added', id: 's1', player: 'p-bob' }, 'tok-alice')).toBe(200)
+    expect(fake.pushed.map((p) => p.endpoint)).toEqual(['ep-bob'])
+    const payload = JSON.stringify(fake.pushed[0].payload)
+    expect(payload).toContain('阿丽')
+    expect(payload).toContain('城中馆')
+  })
+
+  it('不是开局的人推不动，一条都没推', async () => {
+    withSession(['p-alice', 'p-bob'])
+    expect(await post(await load社(), { kind: 'added', id: 's1', player: 'p-bob' }, 'tok-bob')).toBe(403)
+    expect(fake.pushed).toEqual([])
+  })
+
+  it('他不在名单上（名单还没同步上来）就不推', async () => {
+    withSession(['p-alice'])
+    expect(await post(await load社(), { kind: 'added', id: 's1', player: 'p-bob' }, 'tok-alice')).toBe(200)
+    expect(fake.pushed).toEqual([])
+  })
+
+  it('别的球群的人不推', async () => {
+    withSession(['p-alice', 'p-bob'], 'p-alice', 'c2')
+    await post(await load社(), { kind: 'added', id: 's1', player: 'p-bob' }, 'tok-alice')
+    expect(fake.pushed).toEqual([])
+  })
+})
