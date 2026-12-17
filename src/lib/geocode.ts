@@ -303,3 +303,41 @@ export async function searchPlaces(
     return { ok: false, error: pick('地址搜索暂时用不了', 'Address search is unavailable') }
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * 坐标 → 州
+ *
+ * 地址里认不出州的时候（只写了「Jalan 2/3, Taman Bunga」），用坐标去
+ * Photon 的反查接口问一句这儿是哪。回来的 state / postcode / city 拼成
+ * 一行，交给 stateOf 认 —— 和地址文字走同一套规矩，不另写一份。
+ *
+ * 和搜索一样：免费公共服务，失败一律静默，返回 null。
+ * ------------------------------------------------------------------ */
+
+/** 反查回来的东西 → 一行可以交给 stateOf 的文字。纯函数，好测 */
+export function reverseText(json: unknown): string {
+  const f = (json as { features?: { properties?: Record<string, unknown> }[] })?.features?.[0]
+  const p = f?.properties ?? {}
+  return [p.postcode, p.city, p.district, p.county, p.state]
+    .map((x) => (typeof x === 'string' ? x.trim() : ''))
+    .filter(Boolean)
+    .join(', ')
+}
+
+export async function reverseState(
+  at: { lat: number; lng: number },
+  signal?: AbortSignal,
+): Promise<string | null> {
+  try {
+    const url = new URL('https://photon.komoot.io/reverse')
+    url.searchParams.set('lat', String(at.lat))
+    url.searchParams.set('lon', String(at.lng))
+    url.searchParams.set('limit', '1')
+    const res = await fetch(url, { signal })
+    if (!res.ok) return null
+    const { stateOf } = await import('./region')
+    return stateOf(reverseText(await res.json()))
+  } catch {
+    return null
+  }
+}

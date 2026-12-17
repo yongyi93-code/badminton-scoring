@@ -3,6 +3,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { useT } from '@/lib/i18n'
 import { useTheme } from '@/store/useTheme'
+import { locateBest, type Fix } from '@/lib/locate'
 
 /* ------------------------------------------------------------------ *
  * 球馆地图
@@ -25,7 +26,7 @@ export type MapPin = {
 }
 
 /** 自己画的图钉。Leaflet 自带的图标在打包工具下会丢图片，而且也不是我们的样子 */
-const pinIcon = (highlight: boolean) =>
+export const pinIcon = (highlight: boolean) =>
   L.divIcon({
     className: '',
     html: `<svg viewBox="0 0 24 24" width="30" height="30" fill="${
@@ -53,6 +54,7 @@ export function VenueMap({
   const mapRef = useRef<L.Map | null>(null)
   const layerRef = useRef<L.LayerGroup | null>(null)
   const meRef = useRef<L.CircleMarker | null>(null)
+  const accRef = useRef<L.Circle | null>(null)
   const [locating, setLocating] = useState(false)
 
   /* 建图。只建一次 —— Leaflet 的实例自己管着 DOM，重建会闪 */
@@ -78,6 +80,7 @@ export function VenueMap({
       mapRef.current = null
       layerRef.current = null
       meRef.current = null
+      accRef.current = null
     }
   }, [])
 
@@ -110,25 +113,37 @@ export function VenueMap({
    */
   const locateMe = () => {
     const map = mapRef.current
-    if (!map || !('geolocation' in navigator)) return
+    if (!map) return
     setLocating(true)
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocating(false)
-        const here: [number, number] = [pos.coords.latitude, pos.coords.longitude]
-        meRef.current?.remove()
-        meRef.current = L.circleMarker(here, {
-          radius: 7,
-          color: '#ffffff',
-          weight: 2,
-          fillColor: '#2563eb',
-          fillOpacity: 1,
-        }).addTo(map)
-        map.setView(here, Math.max(map.getZoom(), 14))
-      },
-      () => setLocating(false),
-      { enableHighAccuracy: true, timeout: 10000 },
-    )
+    /*
+     * 连续收几秒，留最准的那个（lib/locate.ts）。边收边更新蓝点和误差圈：
+     * 第一个读数常常偏几百米，看着圈一点点缩小，人知道它在变准。
+     */
+    const draw = (f: Fix) => {
+      const here: [number, number] = [f.lat, f.lng]
+      meRef.current?.remove()
+      accRef.current?.remove()
+      accRef.current = L.circle(here, {
+        radius: f.accuracy,
+        color: '#2563eb',
+        weight: 1,
+        fillColor: '#2563eb',
+        fillOpacity: 0.08,
+        interactive: false,
+      }).addTo(map)
+      meRef.current = L.circleMarker(here, {
+        radius: 7,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: '#2563eb',
+        fillOpacity: 1,
+      }).addTo(map)
+      map.setView(here, Math.max(map.getZoom(), 15))
+    }
+    locateBest({ onProgress: draw })
+      .then(draw)
+      .catch(() => {})
+      .finally(() => setLocating(false))
   }
 
   return (

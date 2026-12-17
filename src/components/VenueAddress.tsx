@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { useT } from '@/lib/i18n'
 import { useApp } from '@/store/useApp'
 import {
@@ -12,7 +12,18 @@ import {
 } from '@/lib/venues'
 import { Button, Field, Sheet, cx, inputClass } from '@/components/ui'
 import { STATES, stateOf } from '@/lib/region'
-import { lastNear, MIN_QUERY, rememberNear, searchPlaces, type Place } from '@/lib/geocode'
+import {
+  lastNear,
+  MIN_QUERY,
+  rememberNear,
+  reverseState,
+  searchPlaces,
+  type Place,
+} from '@/lib/geocode'
+import { POOR_ACCURACY, locateBest } from '@/lib/locate'
+
+/* 微调位置的小地图。地图库 45 KB，按需加载，不进主包 */
+const PinPicker = lazy(() => import('@/components/PinPicker'))
 
 /* ------------------------------------------------------------------ *
  * 球馆地址
@@ -79,44 +90,69 @@ export function AddressSheet({
    * 比让他去地图上找那个点靠谱得多，也准得多。
    */
   const locate = () => {
-    if (!('geolocation' in navigator)) {
-      setLocError(t('这个浏览器不给定位', 'This browser cannot do location'))
-      return
-    }
     setLocating(true)
     setLocError(null)
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocating(false)
-        const at = {
-          lat: Math.round(pos.coords.latitude * 1e6) / 1e6,
-          lng: Math.round(pos.coords.longitude * 1e6) / 1e6,
-        }
-        setXy(at)
-        setAccuracy(Math.round(pos.coords.accuracy))
+    /*
+     * 连续收几秒，留最准的那个（见 lib/locate.ts）。边收边把图钉
+     * 挪过去、把误差显示出来 —— 人看着数字从 300 米掉到 20 米，
+     * 就知道多等两秒是值得的。
+     */
+    locateBest({
+      onProgress: (f) => {
+        setXy({ lat: f.lat, lng: f.lng })
+        setAccuracy(f.accuracy)
+      },
+    })
+      .then((f) => {
+        setXy({ lat: f.lat, lng: f.lng })
+        setAccuracy(f.accuracy)
         /*
          * 记下这台手机知道自己在哪。地址搜索拿它当参考点 ——
          * 按过一次定位之后，搜出来的东西就是你附近的了。
          */
-        rememberNear(at)
-      },
-      (err) => {
-        setLocating(false)
+        rememberNear({ lat: f.lat, lng: f.lng })
+      })
+      .catch((err) => {
         setLocError(
-          err.code === err.PERMISSION_DENIED
-            ? t(
-                '定位被拒了。到手机设置里给浏览器开定位，或者在下面粘坐标。',
-                'Location was denied. Allow it in your phone settings, or paste the coordinates below.',
-              )
-            : t(
-                '一时定不到位。走到窗边或者场馆外面再试一次，或者在下面粘坐标。',
-                'Could not get a fix. Try again near a window or outside, or paste the coordinates below.',
-              ),
+          err === 'unsupported'
+            ? t('这个浏览器不给定位', 'This browser cannot do location')
+            : err === 'denied'
+              ? t(
+                  '定位被拒了。到手机设置里给浏览器开定位，或者在下面粘坐标。',
+                  'Location was denied. Allow it in your phone settings, or paste the coordinates below.',
+                )
+              : t(
+                  '一时定不到位。走到窗边或者场馆外面再试一次，或者在下面粘坐标。',
+                  'Could not get a fix. Try again near a window or outside, or paste the coordinates below.',
+                ),
         )
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
-    )
+      })
+      .finally(() => setLocating(false))
   }
+
+  /*
+   * 地址里认不出州的时候，用坐标反查一次。
+   *
+   * 只是「帮人先勾上」：人自己点过州就不覆盖，反查失败就什么都不做
+   * （这是个免费的公共服务，挂了也不该挡着人）。
+   */
+  const [stateFromSpot, setStateFromSpot] = useState<string | null>(null)
+  const pickedState = useRef(false)
+  useEffect(() => {
+    if (!xy || guessed !== null) return
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => {
+      void reverseState(xy, ctrl.signal).then((id) => {
+        if (!id || ctrl.signal.aborted) return
+        setStateFromSpot(id)
+        if (!pickedState.current) setState(id)
+      })
+    }, 600)
+    return () => {
+      clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [xy, guessed])
 
   const pasted = parseLatLng(paste)
 
@@ -359,19 +395,46 @@ export function AddressSheet({
               {accuracy !== null && (
                 <p
                   className={
-                    accuracy > 100
+                    accuracy > POOR_ACCURACY
                       ? 'text-warning-600 mt-0.5 text-caption'
                       : 'text-ink-500 mt-0.5 text-caption'
                   }
                 >
-                  {accuracy > 100
-                    ? t(
-                        `误差约 ${accuracy} 米 —— 有点大，走到室外再定一次会准很多`,
-                        `About ${accuracy} m off — that is a lot; try again outdoors`,
-                      )
-                    : t(`误差约 ${accuracy} 米`, `About ${accuracy} m accurate`)}
+                  {locating
+                    ? t(`定位中，误差约 ${accuracy} 米，还在变准…`, `Locating — about ${accuracy} m so far, still improving…`)
+                    : accuracy > POOR_ACCURACY
+                      ? t(
+                          `误差约 ${accuracy} 米 —— 有点大。拖一下图钉放到球馆门口，或者走到室外再定一次`,
+                          `About ${accuracy} m off — drag the pin to the entrance, or try again outdoors`,
+                        )
+                      : t(`误差约 ${accuracy} 米`, `About ${accuracy} m accurate`)}
                 </p>
               )}
+
+              {/*
+                微调：不管坐标从哪来，都摆一张小地图让人看一眼、拖一下。
+                定位飘、OpenStreetMap 上的位置不准，人眼一看就知道。
+              */}
+              <p className="text-ink-500 mt-2 text-caption">
+                {t(
+                  '图钉不在球馆上？拖动图钉，或者点一下地图上正确的位置。',
+                  'Pin not on the venue? Drag it, or tap the right spot on the map.',
+                )}
+              </p>
+              <div className="mt-1.5">
+                <Suspense
+                  fallback={<div className="border-line bg-fill rounded-card h-[220px] animate-pulse border" />}
+                >
+                  <PinPicker
+                    value={xy}
+                    accuracy={accuracy}
+                    onChange={(at) => {
+                      setXy(at)
+                      rememberNear(at)
+                    }}
+                  />
+                </Suspense>
+              </div>
               <div className="mt-2 flex gap-2">
                 <Button size="sm" variant="soft" disabled={locating} onClick={locate}>
                   {locating ? t('定位中…', 'Locating…') : t('重新定位', 'Locate again')}
@@ -450,11 +513,19 @@ export function AddressSheet({
                 'The address does not say, so we ask. Only used for regional rankings — skip it if you like.',
               )}
             </p>
+            {stateFromSpot && state === stateFromSpot && !pickedState.current && (
+              <p className="text-brand-600 mt-1 text-caption">
+                {t('已按位置帮你选好了，不对就点别的。', 'Picked from the location — tap another if it is wrong.')}
+              </p>
+            )}
             <div className="mt-2 flex flex-wrap gap-1.5">
               {STATES.map((st) => (
                 <button
                   key={st.id}
-                  onClick={() => setState((cur) => (cur === st.id ? null : st.id))}
+                  onClick={() => {
+                    pickedState.current = true
+                    setState((cur) => (cur === st.id ? null : st.id))
+                  }}
                   className={cx(
                     'rounded-full border px-3 py-1.5 text-caption',
                     state === st.id
