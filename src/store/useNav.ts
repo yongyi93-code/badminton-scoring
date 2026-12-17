@@ -86,6 +86,9 @@ export type Route =
    * 公开赛，来的人多半不在这个球群里、连 App 都没装。所以它不挂在球局
    * 那条路径下面，也不认球群。
    */
+  /** 附近羽球场（公开球场目录） */
+  | { name: 'courts' }
+  | { name: 'courtSubmit' }
   /** 月度颁奖典礼 */
   | { name: 'awards' }
   /** 全群赛季榜 */
