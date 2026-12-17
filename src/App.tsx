@@ -16,6 +16,8 @@ import { PlayerProfile } from '@/screens/PlayerProfile'
 import { Recap } from '@/screens/Recap'
 import { Season } from '@/screens/Season'
 import { Awards } from '@/screens/Awards'
+import { Courts } from '@/screens/Courts'
+import { CourtSubmit } from '@/screens/CourtSubmit'
 import { Person } from '@/screens/Person'
 import { Moments } from '@/screens/Moments'
 import { Avatar } from '@/screens/Avatar'
@@ -188,6 +190,10 @@ function screenFor(route: ReturnType<typeof useRoute>) {
       return <Admins />
     case 'roster':
       return <Roster />
+    case 'courts':
+      return <Courts />
+    case 'courtSubmit':
+      return <CourtSubmit />
     case 'awards':
       return <Awards />
     case 'season':

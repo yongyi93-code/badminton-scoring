@@ -92,6 +92,25 @@ export function Discover() {
       </header>
 
       <Body>
+        {/* 附近羽球场：大家一起交的公开球场目录 */}
+        <Card onClick={() => push({ name: 'courts' })}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate text-title">{t('📍 附近羽球场', '📍 Courts near me')}</p>
+              <p className="text-ink-500 mt-0.5 text-label">
+                {t(
+                  '搜你附近几公里的羽球场，看照片、一键导航。在球场里也可以拍照交一个。',
+                  'Find badminton courts within a few km, see photos, navigate there — or add the one you are at.',
+                )}
+              </p>
+            </div>
+            <svg viewBox="0 0 24 24" className="text-ink-300 size-5 shrink-0" fill="none"
+              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+          </div>
+        </Card>
+
         {/* 赛季：排名页的第一样东西。原来藏在球馆榜的筛选里，没人找得到 */}
         <Card onClick={() => push({ name: 'season' })}>
           <div className="flex items-center justify-between gap-3">
