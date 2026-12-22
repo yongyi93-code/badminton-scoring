@@ -1529,7 +1529,7 @@ export function SessionBoard({ sessionId }: { sessionId: string }) {
                   </span>
                   <span className="text-xs text-ink-500">
                     {progressById.get(p.id) &&
-                      t(`MMR ${progressById.get(p.id)!.mmr} · `, `MMR ${progressById.get(p.id)!.mmr} · `)}
+                      t(`Points ${progressById.get(p.id)!.mmr} · `, `Points ${progressById.get(p.id)!.mmr} · `)}
                     {t(`已打 ${l.games} 场`, `${l.games} played`)}
                     {l.restRounds > 0 && t(` · 休息 ${l.restRounds} 轮`, ` · rested ${l.restRounds}`)}
                   </span>
@@ -2100,8 +2100,8 @@ export function SessionBoard({ sessionId }: { sessionId: string }) {
 
             <p className="text-ink-700 text-label">
               {t(
-                '作废之后这一场谁的战绩里都不算 —— 场上四个人的 MMR、段位、金币、胜率都会当场跟着变。这一场还留在记录里，划掉、写明为什么。',
-                'Once void, this match counts for nobody — the MMR, rank, coins and win rate of all four players change immediately. The match stays in the history, struck through, with the reason shown.',
+                '作废之后这一场谁的战绩里都不算 —— 场上四个人的积分、段位、金币、胜率都会当场跟着变。这一场还留在记录里，划掉、写明为什么。',
+                'Once void, this match counts for nobody — the points, rank, coins and win rate of all four players change immediately. The match stays in the history, struck through, with the reason shown.',
               )}
             </p>
             {/*
@@ -2288,8 +2288,8 @@ function StakeBar({ session }: { session: Session }) {
           </p>
           <p className="text-ink-700 mt-1.5 text-label">
             {t(
-              `赢了 MMR 和金币都双倍；输了扣 ${LOSS_POINTS * STAKE_MULTIPLIER} 分、${STAKE_COIN_LOSS} 金币。`,
-              `Winners take double MMR and coins; losers drop ${LOSS_POINTS * STAKE_MULTIPLIER} MMR and ${STAKE_COIN_LOSS} coins.`,
+              `赢了积分和金币都双倍；输了扣 ${LOSS_POINTS * STAKE_MULTIPLIER} 分、${STAKE_COIN_LOSS} 金币。`,
+              `Winners take double points and coins; losers drop ${LOSS_POINTS * STAKE_MULTIPLIER} points and ${STAKE_COIN_LOSS} coins.`,
             )}
           </p>
           <p className="text-ink-500 mt-1 text-caption">

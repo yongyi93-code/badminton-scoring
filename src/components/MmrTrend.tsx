@@ -111,8 +111,8 @@ export function MmrTrend({ points }: { points: MmrPoint[] }) {
   const net = last.mmr - first.mmr
   /* 读屏读不了折线，所以把这张图一句话说清楚 */
   const summary = t(
-    `MMR 走势：最近 ${shown.length - 1} 场，从 ${first.mmr} 到 ${last.mmr}，净 ${signed(net)}`,
-    `MMR trend over the last ${shown.length - 1} matches: ${first.mmr} to ${last.mmr}, ${signed(net)} net`,
+    `积分走势：最近 ${shown.length - 1} 场，从 ${first.mmr} 到 ${last.mmr}，净 ${signed(net)}`,
+    `Points trend over the last ${shown.length - 1} matches: ${first.mmr} to ${last.mmr}, ${signed(net)} net`,
   )
 
   /** 按住／拖动时挑离手指最近的点 */
@@ -181,7 +181,7 @@ export function MmrTrend({ points }: { points: MmrPoint[] }) {
                 <rect
                   x={PAD.left + 2}
                   y={y - 13}
-                  width={tier.name.length * 5.6 + 6}
+                  width={tierName(tier).length * (/[\u4e00-\u9fff]/.test(tierName(tier)) ? 10.5 : 5.6) + 6}
                   height={12}
                   rx={3}
                   fill="var(--t-surface)"
@@ -193,7 +193,7 @@ export function MmrTrend({ points }: { points: MmrPoint[] }) {
                   fontSize={10}
                   fill="var(--t-ink-500)"
                 >
-                  {tier.name}
+                  {tierName(tier)}
                 </text>
               </g>
             ))}
@@ -297,8 +297,8 @@ export function MmrTrend({ points }: { points: MmrPoint[] }) {
         {hot ? (
           <span className="text-ink-700">
             {t(
-              `第 ${active} 场 · MMR ${hot.mmr}`,
-              `Match ${active} · MMR ${hot.mmr}`,
+              `第 ${active} 场 · 积分 ${hot.mmr}`,
+              `Match ${active} · points ${hot.mmr}`,
             )}
             {hot.delta !== 0 && (
               <span

@@ -162,8 +162,8 @@ export function Discover() {
               <p className="truncate text-title">{t('全体排名', 'Everyone')}</p>
               <p className="text-ink-500 mt-0.5 text-label">
                 {t(
-                  '所有人放在一起按 MMR 排，看得到段位和各自的主场',
-                  'Everyone ranked together by MMR, with their tier and home venue',
+                  '所有人放在一起按积分排，看得到段位和各自的主场',
+                  'Everyone ranked together by points, with their tier and home venue',
                 )}
               </p>
             </div>

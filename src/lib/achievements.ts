@@ -89,7 +89,7 @@ export const DEFS: Def[] = [
     id: 'giant-slayer',
     emoji: '🗡️',
     title: ['以下克上', 'Giant slayer'],
-    how: ['赢一场爆冷：开打前你们这队 MMR 比对面低', 'Win as the lower-MMR side'],
+    how: ['赢一场爆冷：开打前你们这队积分比对面低', 'Win as the lower-points side'],
   },
   {
     id: 'social',

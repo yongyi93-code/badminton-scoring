@@ -190,8 +190,8 @@ export function NationalBoard() {
           </p>
           <p className="text-ink-500 mt-1 text-caption">
             {t(
-              '上了之后，全马来西亚用这个 App 的人都看得到你的名字、MMR、胜负场次和州。看不到你的比赛记录、球局和对手是谁。随时可以下榜。',
-              'Everyone using the app in Malaysia will see your name, MMR, win-loss and state. They cannot see your matches, sessions or who you played. You can leave any time.',
+              '上了之后，全马来西亚用这个 App 的人都看得到你的名字、积分、胜负场次和州。看不到你的比赛记录、球局和对手是谁。随时可以下榜。',
+              'Everyone using the app in Malaysia will see your name, points, win-loss and state. They cannot see your matches, sessions or who you played. You can leave any time.',
             )}
           </p>
           <p className="text-ink-500 mt-1 text-caption">
@@ -217,7 +217,7 @@ export function NationalBoard() {
               {t('你在榜上', 'You are on the board')}
             </p>
             <Pill tone="brand" className="tnum shrink-0">
-              MMR {me.mmr}
+              {t('积分', 'Points')} {me.mmr}
             </Pill>
           </div>
 
@@ -258,8 +258,8 @@ export function NationalBoard() {
             (here.mmr !== mine!.mmr ? (
               <p className="text-ink-500 mt-1 text-caption">
                 {t(
-                  `这个球群报上去的是 MMR ${here.mmr}，你现在是 ${mine!.mmr} —— 重报一次就更新了。`,
-                  `This club’s row says MMR ${here.mmr}, you are now ${mine!.mmr} — publish again to update.`,
+                  `这个球群报上去的是积分 ${here.mmr}，你现在是 ${mine!.mmr} —— 重报一次就更新了。`,
+                  `This club’s row says points ${here.mmr}, you are now ${mine!.mmr} — publish again to update.`,
                 )}
               </p>
             ) : (
@@ -377,8 +377,8 @@ export function NationalBoard() {
 
       <p className="text-ink-500 text-caption">
         {t(
-          'MMR 是各自的手机报上来的，所以「✓」那个数更值得看 —— 它要对手在自己手机上点过头才加得上去。',
-          'MMR is self-reported, so the ✓ count is the one worth reading — it only goes up when an opponent confirms on their own phone.',
+          '积分是各自的手机报上来的，所以「✓」那个数更值得看 —— 它要对手在自己手机上点过头才加得上去。',
+          'Points are self-reported, so the ✓ count is the one worth reading — it only goes up when an opponent confirms on their own phone.',
         )}
       </p>
 

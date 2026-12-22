@@ -1,5 +1,5 @@
 import { pick } from '@/lib/i18n'
-import { PET_LEVELS, STARS_PER_TIER, tierName, type LevelInfo } from '@/lib/avatar'
+import { PET_LEVELS, STARS_PER_TIER, levelName, tierName, type LevelInfo } from '@/lib/avatar'
 
 /* ------------------------------------------------------------------ *
  * 段位徽章
@@ -169,7 +169,7 @@ export function RankChip({ level, onDark }: { level: LevelInfo; onDark?: boolean
       }
     >
       <RankMedal level={level} className="size-4" compact />
-      {level.display}
+      {levelName(level)}
       {level.star !== null && <span className="opacity-70">{level.star}★</span>}
     </span>
   )

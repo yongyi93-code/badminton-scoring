@@ -108,7 +108,7 @@ export function monthlyAwards(
   }
 
   one('ironman', '🔥', ['铁人奖', 'Iron player'], games, (n) => [`打了 ${n} 场`, `${n} matches`])
-  one('improved', '📈', ['最进步奖', 'Most improved'], mmr, (n) => [`MMR +${n}`, `MMR +${n}`])
+  one('improved', '📈', ['最进步奖', 'Most improved'], mmr, (n) => [`积分 +${n}`, `Points +${n}`])
   one('duo', '🤝', ['最佳组合', 'Best duo'], duo, (n) => [`一起赢 ${n} 场`, `${n} wins together`], 2)
   one('comeback', '🔄', ['逆转王', 'Comeback king'], comebacks, (n) => [
     `${n} 次落后 ${AWARD_COMEBACK_GAP} 分以上翻盘`,

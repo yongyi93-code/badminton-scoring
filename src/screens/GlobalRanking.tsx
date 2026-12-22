@@ -7,7 +7,7 @@ import { NationalBoard } from '@/components/NationalBoard'
 import { Avatar } from '@/components/PlayerBits'
 import { RankMedal } from '@/components/RankMedal'
 import { Podium } from '@/components/Podium'
-import { progressByPlayer, emptyProgress } from '@/lib/avatar'
+import { levelName, progressByPlayer, emptyProgress } from '@/lib/avatar'
 import { homeVenues } from '@/lib/venues'
 
 /* ------------------------------------------------------------------ *
@@ -86,8 +86,8 @@ export function GlobalRanking() {
         subtitle={
           tab === 'club'
             ? t(
-                `本群 ${ranked.length} 人 · 按 MMR 排，算上所有球馆`,
-                `${ranked.length} in your club · by MMR, across every venue`,
+                `本群 ${ranked.length} 人 · 按积分排，算上所有球馆`,
+                `${ranked.length} in your club · by points, across every venue`,
               )
             : t('全马来西亚 · 自愿上榜', 'All of Malaysia · opt-in')
         }
@@ -114,7 +114,7 @@ export function GlobalRanking() {
               id: r.player.id,
               name: r.player.name,
               avatar: avatarsById.get(r.player.id),
-              sub: `MMR ${r.progress.mmr}`,
+              sub: t(`积分 ${r.progress.mmr}`, `Points ${r.progress.mmr}`),
             }))}
             onPick={(id) => push({ name: 'profile', playerId: id })}
           />
@@ -141,7 +141,7 @@ export function GlobalRanking() {
               </span>
               <span className="min-w-0 flex-1 text-title">{t('我的排名', 'Your rank')}</span>
               <span className="tnum text-brand-600 shrink-0 text-title">
-                #{mine.place} · MMR {mine.r.progress.mmr}
+                #{mine.place} · {t('积分', 'Points')} {mine.r.progress.mmr}
               </span>
               <span className="text-ink-500 shrink-0">›</span>
             </div>
@@ -202,10 +202,10 @@ export function GlobalRanking() {
                             className="font-semibold"
                             style={{ color: r.progress.level.tier.color }}
                           >
-                            {r.progress.level.display}
+                            {levelName(r.progress.level)}
                             {r.progress.level.star !== null && ` ${r.progress.level.star}★`}
                           </span>
-                          <span className="tnum text-ink-500">MMR {r.progress.mmr}</span>
+                          <span className="tnum text-ink-500">{t('积分', 'Points')} {r.progress.mmr}</span>
                         </span>
                       </span>
                     </button>
@@ -253,8 +253,8 @@ export function GlobalRanking() {
         <Card>
           <p className="text-ink-500 text-caption">
             {t(
-              'MMR 是跨场馆累计的：赢一场 +10，输一场 −10，最低到 0 不会变成负数，赢比自己强的算爆冷、加倍。换个球馆不影响它 —— 所以这一屏是唯一一个「所有人放在一起」的名次。点主场可以看那个馆自己的排行榜，那边按胜率排，名次会不一样。',
-              'MMR accumulates across venues: +10 a win, −10 a loss, floored at 0, doubled for an upset. Switching venue does not change it — which is why this is the one list that puts everyone together. Tapping a venue opens its own leaderboard, which ranks by win rate, so the order there differs.',
+              '积分是跨场馆累计的：赢一场 +10，输一场 −10，最低到 0 不会变成负数，赢比自己强的算爆冷、加倍。换个球馆不影响它 —— 所以这一屏是唯一一个「所有人放在一起」的名次。点主场可以看那个馆自己的排行榜，那边按胜率排，名次会不一样。段位（新手、中级、国手级……）是按 App 里的输赢算的，不是球技鉴定。',
+              'Points add up across venues: +10 a win, −10 a loss, floored at 0, doubled for an upset. Switching venue does not change them — which is why this is the one list that puts everyone together. Tapping a venue opens its own leaderboard, which ranks by win rate, so the order there differs. Ranks (Newbie, Intermediate, National Level…) come from your results in the app, not a skill assessment.',
             )}
           </p>
         </Card>

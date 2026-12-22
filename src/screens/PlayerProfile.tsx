@@ -129,7 +129,7 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <RankChip level={level} />
                 <span className="tnum text-ink-500 text-caption">
-                  MMR {avatarProgress.mmr}
+                  {t('积分', 'Points')} {avatarProgress.mmr}
                 </span>
               </div>
               {streak && (
@@ -207,7 +207,7 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
 
         {/* MMR 走势：段位是个结果，这条线才看得出是在往上还是往下 */}
         <Card>
-          <p className="text-ink-500 mb-2 text-label">{t('MMR 走势', 'MMR trend')}</p>
+          <p className="text-ink-500 mb-2 text-label">{t('积分走势', 'Points trend')}</p>
           <MmrTrend points={timeline} />
         </Card>
 
@@ -235,7 +235,7 @@ export function PlayerProfile({ playerId }: { playerId: string }) {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <RankChip level={level} />
                   <span className="tnum text-sm text-ink-500">
-                    MMR {avatarProgress.mmr} · {t('金币', 'Coins')}{' '}
+                    {t('积分', 'Points')} {avatarProgress.mmr} · {t('金币', 'Coins')}{' '}
                     {balanceOf(avatar, avatarProgress.coins)}
                   </span>
                 </div>

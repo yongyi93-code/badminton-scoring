@@ -200,8 +200,8 @@ function ImpactRow({
         <p className="truncate font-semibold">{name}</p>
         <p className="tnum text-ink-500 text-caption">
           {t(
-            `MMR ${impact.mmrBefore} → ${impact.mmrAfter}`,
-            `MMR ${impact.mmrBefore} → ${impact.mmrAfter}`,
+            `Points ${impact.mmrBefore} → ${impact.mmrAfter}`,
+            `Points ${impact.mmrBefore} → ${impact.mmrAfter}`,
           )}
           {/*
             加注输了金币会是负的，那一笔尤其要写出来 ——
@@ -379,8 +379,8 @@ export function MatchResult({ matchId }: { matchId: string }) {
               {outcome?.staked && outcome?.blowout ? (
                 <Pill tone="brand">
                   {t(
-                    `加注 + 碾压 · MMR 和金币都 ${STAKED_BLOWOUT_MULTIPLIER} 倍`,
-                    `Staked blowout · ${STAKED_BLOWOUT_MULTIPLIER}× MMR and coins`,
+                    `加注 + 碾压 · 积分和金币都 ${STAKED_BLOWOUT_MULTIPLIER} 倍`,
+                    `Staked blowout · ${STAKED_BLOWOUT_MULTIPLIER}× points and coins`,
                   )}
                 </Pill>
               ) : (
@@ -388,16 +388,16 @@ export function MatchResult({ matchId }: { matchId: string }) {
                   {outcome?.staked && (
                     <Pill tone="brand">
                       {t(
-                        `加注 · MMR 和金币都 ${STAKE_MULTIPLIER} 倍`,
-                        `Staked · ${STAKE_MULTIPLIER}× MMR and coins`,
+                        `加注 · 积分和金币都 ${STAKE_MULTIPLIER} 倍`,
+                        `Staked · ${STAKE_MULTIPLIER}× points and coins`,
                       )}
                     </Pill>
                   )}
                   {outcome?.blowout && (
                     <Pill tone="brand">
                       {t(
-                        `碾压 · MMR 和金币都 ${BLOWOUT_MULTIPLIER} 倍`,
-                        `Blowout · ${BLOWOUT_MULTIPLIER}× MMR and coins`,
+                        `碾压 · 积分和金币都 ${BLOWOUT_MULTIPLIER} 倍`,
+                        `Blowout · ${BLOWOUT_MULTIPLIER}× points and coins`,
                       )}
                     </Pill>
                   )}
@@ -406,8 +406,8 @@ export function MatchResult({ matchId }: { matchId: string }) {
               {outcome?.upset && (
                 <Pill tone="warn">
                   {t(
-                    `爆冷 · MMR ${UPSET_MULTIPLIER} 倍`,
-                    `Upset · ${UPSET_MULTIPLIER}× MMR`,
+                    `爆冷 · 积分 ${UPSET_MULTIPLIER} 倍`,
+                    `Upset · ${UPSET_MULTIPLIER}× points`,
                   )}
                 </Pill>
               )}
@@ -423,8 +423,8 @@ export function MatchResult({ matchId }: { matchId: string }) {
             <div className="border-line bg-surface mt-3 rounded-card border p-3 text-left">
               <p className="text-ink-900 text-label font-semibold">
                 {t(
-                  `这一场不到 ${MIN_SCORING_MS / 60_000} 分钟，不算 MMR 和金币`,
-                  `Under ${MIN_SCORING_MS / 60_000} minutes — no MMR or coins`,
+                  `这一场不到 ${MIN_SCORING_MS / 60_000} 分钟，不算积分和金币`,
+                  `Under ${MIN_SCORING_MS / 60_000} minutes — no points or coins`,
                 )}
               </p>
               <p className="text-ink-500 mt-1 text-caption">
@@ -515,8 +515,8 @@ export function MatchResult({ matchId }: { matchId: string }) {
           <Card>
             <p className="text-ink-700 text-sm">
               {t(
-                '这一场作废了，不算进任何人的 MMR、段位和金币 —— 两边报的比分对不上，管理员不在场判不了谁对。',
-                'This match is void: no MMR, tier or coins for anyone — the two sides reported different scores and an admin was not there to judge.',
+                '这一场作废了，不算进任何人的积分、段位和金币 —— 两边报的比分对不上，管理员不在场判不了谁对。',
+                'This match is void: no points, tier or coins for anyone — the two sides reported different scores and an admin was not there to judge.',
               )}
             </p>
             <p className="text-ink-500 mt-1.5 text-caption">
@@ -530,8 +530,8 @@ export function MatchResult({ matchId }: { matchId: string }) {
           <Card>
             <p className="text-ink-700 text-sm">
               {t(
-                '友谊赛成绩单独记，不算进 MMR、段位和累计排行榜。',
-                'Club matches are kept separate — no MMR, tier or all-time leaderboard.',
+                '友谊赛成绩单独记，不算进积分、段位和累计排行榜。',
+                'Club matches are kept separate — no points, tier or all-time leaderboard.',
               )}
             </p>
           </Card>
@@ -539,15 +539,15 @@ export function MatchResult({ matchId }: { matchId: string }) {
           <Card>
             <p className="text-ink-700 text-sm">
               {t(
-                '这一场没有分出胜负，所以没有 MMR 变化。',
-                'No winner, so no MMR changed hands.',
+                '这一场没有分出胜负，所以没有积分变化。',
+                'No winner, so no points changed hands.',
               )}
             </p>
           </Card>
         ) : (
           <>
             <p className="text-ink-500 px-1 text-label">
-              {t('这一场的 MMR', 'MMR from this match')}
+              {t('这一场的积分', 'Points from this match')}
             </p>
             <div className="space-y-2">
               {ordered.map((impact, i) => (
@@ -563,8 +563,8 @@ export function MatchResult({ matchId }: { matchId: string }) {
             </div>
             <p className="text-ink-500 px-1 text-caption">
               {t(
-                'MMR 和金币都是从比赛记录实时算的。回看板把这一场退回来改比分，这里的数字跟着就变。',
-                'MMR and coins are computed from the match records. Send this match back from the board and these numbers follow.',
+                '积分和金币都是从比赛记录实时算的。回看板把这一场退回来改比分，这里的数字跟着就变。',
+                'Points and coins are computed from the match records. Send this match back from the board and these numbers follow.',
               )}
             </p>
             <ConfirmLine match={match} players={players} nameOf={nameOf} />

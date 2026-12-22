@@ -605,7 +605,7 @@ describe('配对理由', () => {
     const mmr = (id: string) => ({ a: 100, b: 60, c: 50, d: 50 })[id] ?? 0
     const loads = new Map([load('a', 0), load('b', 1), load('c', 3), load('d', 0)])
     expect(pairingNotes(['a', 'b'], ['c', 'd'], mmr, loads, name)).toEqual([
-      '两队平均 MMR 差 30',
+      '两队平均积分差 30',
       'Yy 已经歇了 3 轮',
     ])
   })
@@ -614,7 +614,7 @@ describe('配对理由', () => {
     const mmr = () => 50
     const loads = new Map([load('a', 0), load('b', 0), load('c', 0), load('d', 0)])
     expect(pairingNotes(['a', 'b'], ['c', 'd'], mmr, loads, name)).toEqual([
-      '两队平均 MMR 一样',
+      '两队平均积分一样',
     ])
   })
 
@@ -622,7 +622,7 @@ describe('配对理由', () => {
     const mmr = (id: string) => (id === 'a' ? 80 : 40)
     const loads = new Map([load('a', 0), load('b', 0), load('c', 0), load('d', 0)])
     expect(pairingNotes(['a', 'b'], ['c', 'd'], mmr, loads, name)).toEqual([
-      '两队平均 MMR 差 20',
+      '两队平均积分差 20',
     ])
   })
 
@@ -636,7 +636,7 @@ describe('配对理由', () => {
     const mmr = (id: string) => (id === 'a' ? 70 : 30)
     const loads = new Map([load('a', 0), load('c', 2)])
     expect(pairingNotes(['a'], ['c'], mmr, loads, name)).toEqual([
-      '两队平均 MMR 差 40',
+      '两队平均积分差 40',
       'Yy 已经歇了 2 轮',
     ])
   })

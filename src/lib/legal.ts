@@ -81,7 +81,7 @@ export const PRIVACY: Doc = {
       zh: [
         '**账号**：邮箱和密码。密码由 Supabase 的认证服务处理，我们这边看不到明文。',
         '**球员资料**：你填的名字、性别（用来排混双）、你挑的角色形象和买的装备。',
-        '**打球记录**：每一场的比分、时间、参与的人、球馆名字、AA 分摊的费用。由此算出来的 MMR、段位、金币。',
+        '**打球记录**：每一场的比分、时间、参与的人、球馆名字、AA 分摊的费用。由此算出来的积分、段位、金币。',
         '**球馆位置**：你在 App 里给球馆定过位的话，存的是经纬度。没定位就没有。',
         '**好友和私聊**：谁和谁是好友、谁拉黑了谁、私信的文字和语音文件。',
         '**举报**：举报的理由、你写的备注，以及**举报那一刻你们最近 30 条对话的快照**（详见下面单独一节）。',
@@ -91,7 +91,7 @@ export const PRIVACY: Doc = {
       en: [
         '**Account**: email and password. Passwords are handled by Supabase Auth — we never see them in plain text.',
         '**Player profile**: the name you enter, gender (used to arrange mixed doubles), your chosen character and the gear you buy.',
-        '**Play record**: every match score, time, who played, the venue name, and the shared court fee. Plus the MMR, tier and coins derived from them.',
+        '**Play record**: every match score, time, who played, the venue name, and the shared court fee. Plus the points, tier and coins derived from them.',
         '**Venue location**: latitude and longitude, only if you pin a venue on the map. Nothing is stored if you do not.',
         '**Friends and chat**: who is friends with whom, who blocked whom, the text of private messages and voice files.',
         '**Reports**: the reason, your note, and **a snapshot of your last 30 messages taken at the moment you report** (see the separate section below).',
@@ -136,14 +136,14 @@ export const PRIVACY: Doc = {
       enTitle: 'The national board: the one thing visible outside your club',
       zh: [
         '**默认不在榜上。** 要不要上，你自己在「排名 → 全国」那一屏点一下决定。不点就永远不在上面。',
-        '**上了之后别人看得到什么**：你的名字（就是你在球群里那个名字）、MMR、胜负场数、有多少场被对手确认过、以及你常去那个球馆在哪个州。',
+        '**上了之后别人看得到什么**：你的名字（就是你在球群里那个名字）、积分、胜负场数、有多少场被对手确认过、以及你常去那个球馆在哪个州。',
         '**看不到什么**：你的比赛记录、球局、对手是谁、私聊、邮箱、账号 id。这些一行都不出你的球群 —— 全国榜是另一张表，上面只有上面那几个数。',
         '**随时可以下榜**，同一屏上那个「下榜」按钮，按下去你那一行就被删掉了，不是隐藏。',
         '**别人改不了你那一行**，你也改不了别人的 —— 数据库那边只让每个账号写自己那一行。',
       ],
       en: [
         '**You are not on it by default.** You decide, on Rankings → Malaysia. If you never tap it, you are never listed.',
-        '**What others see if you join**: your name (the one in your club), MMR, wins and losses, how many matches an opponent confirmed, and the state of the venue you play at most.',
+        '**What others see if you join**: your name (the one in your club), points, wins and losses, how many matches an opponent confirmed, and the state of the venue you play at most.',
         '**What they do not see**: your matches, sessions, who you played, private messages, email or account id. None of that leaves your club — the board is a separate table holding only the fields above.',
         '**You can leave any time.** The Leave button on that screen deletes your row; it does not merely hide it.',
         '**Nobody can edit your row and you cannot edit theirs** — the database only lets each account write its own.',
@@ -328,12 +328,12 @@ export const TERMS: Doc = {
       zhTitle: '比分和排名',
       enTitle: 'Scores and rankings',
       zh: [
-        '比分是球场上的人自己记的，RALLY 不核实。MMR、段位、金币都是照着这些比分算出来的。',
+        '比分是球场上的人自己记的，RALLY 不核实。积分、段位、金币都是照着这些比分算出来的。',
         '也就是说：**排名好玩，但不权威。**别拿它当选拔依据，也别为它吵架。',
         '记错了找当场的人改。',
       ],
       en: [
-        'Scores are entered by whoever is on court; RALLY does not verify them. MMR, tiers and coins are all derived from those scores.',
+        'Scores are entered by whoever is on court; RALLY does not verify them. Points, tiers and coins are all derived from those scores.',
         'So: **rankings are fun, not authoritative.** Do not use them for selection, and do not fight over them.',
         'A wrong score is fixed by whoever was there.',
       ],

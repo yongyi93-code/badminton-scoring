@@ -61,8 +61,8 @@ export function Season() {
       <Body>
         <p className="text-ink-500 text-caption">
           {t(
-            `全群所有球馆合计，按胜率排，同胜率看净分差。打满 ${SEASON_MIN_GAMES} 场才排名次。赛季结束时前三名拿永久称号，下一季所有人重新起跑；MMR 和段位不受影响。`,
-            `All venues together, ranked by win rate then point difference. ${SEASON_MIN_GAMES} matches to qualify. The top three earn a permanent title when the season ends, then everyone restarts; MMR and tiers are untouched.`,
+            `全群所有球馆合计，按胜率排，同胜率看净分差。打满 ${SEASON_MIN_GAMES} 场才排名次。赛季结束时前三名拿永久称号，下一季所有人重新起跑；积分和段位不受影响。`,
+            `All venues together, ranked by win rate then point difference. ${SEASON_MIN_GAMES} matches to qualify. The top three earn a permanent title when the season ends, then everyone restarts; points and tiers are untouched.`,
           )}
         </p>
 

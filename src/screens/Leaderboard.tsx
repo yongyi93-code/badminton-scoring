@@ -59,7 +59,7 @@ type SortBy = 'winRate' | 'mmr' | 'games'
 
 const SORT_LABELS: Record<SortBy, [string, string]> = {
   winRate: ['胜率', 'Win rate'],
-  mmr: ['MMR', 'MMR'],
+  mmr: ['积分', 'Points'],
   games: ['场次', 'Matches'],
 }
 
@@ -181,8 +181,8 @@ export function Leaderboard({ sessionId, venue }: Scope) {
             </p>
             <p className="text-ink-700 mt-0.5 text-caption">
               {t(
-                `赛季结束时，全群（所有球馆合计）前三名拿永久称号，挂在个人页上。打满 ${SEASON_MIN_GAMES} 场才排名次。每季重新起跑，MMR 和段位不受影响。`,
-                `When the season ends, the club’s top three (all venues) earn a permanent title on their profile. ${SEASON_MIN_GAMES} matches to qualify. Everyone restarts each season; MMR and tiers are untouched.`,
+                `赛季结束时，全群（所有球馆合计）前三名拿永久称号，挂在个人页上。打满 ${SEASON_MIN_GAMES} 场才排名次。每季重新起跑，积分和段位不受影响。`,
+                `When the season ends, the club’s top three (all venues) earn a permanent title on their profile. ${SEASON_MIN_GAMES} matches to qualify. Everyone restarts each season; points and tiers are untouched.`,
               )}
             </p>
           </div>
@@ -214,7 +214,7 @@ export function Leaderboard({ sessionId, venue }: Scope) {
               </span>
               {t(' 名 · ', ' · ')}
               <span className="tnum">
-                MMR {progressById.get(myRank.stats.playerId)?.mmr ?? 0}
+                {t('积分', 'Points')} {progressById.get(myRank.stats.playerId)?.mmr ?? 0}
               </span>
               {myRank.ahead && (
                 <>
@@ -223,7 +223,7 @@ export function Leaderboard({ sessionId, venue }: Scope) {
                   {t(`距第 ${myRank.place - 1} 名还差 `, `${myRank.place - 1 === 1 ? '1st' : `#${myRank.place - 1}`} is ahead by `)}
                   <span className="tnum">
                     {sortBy === 'mmr'
-                      ? `${(progressById.get(myRank.ahead.playerId)?.mmr ?? 0) - (progressById.get(myRank.stats.playerId)?.mmr ?? 0)} MMR`
+                      ? `${(progressById.get(myRank.ahead.playerId)?.mmr ?? 0) - (progressById.get(myRank.stats.playerId)?.mmr ?? 0)} points`
                       : sortBy === 'games'
                         ? t(
                             `${myRank.ahead.games - myRank.stats.games} 场`,
@@ -311,8 +311,8 @@ export function Leaderboard({ sessionId, venue }: Scope) {
               )}
               <br />
               {t(
-                `段位看 MMR：赢一场 +${WIN_POINTS}，输一场 −${LOSS_POINTS}，但扣到 0 就打住，不会变负。赢了 MMR 比自己高的一队算爆冷，那一场拿 ${WIN_POINTS * UPSET_MULTIPLIER} 分。算的是跨场馆的整体水平，不会因为切换场馆而变。`,
-                `Rank follows MMR: +${WIN_POINTS} a win, −${LOSS_POINTS} a loss, floored at 0 so it never goes negative. Beating a higher-MMR pair is an upset and pays ${WIN_POINTS * UPSET_MULTIPLIER}. MMR is your overall level across every venue, so switching venue does not change it.`,
+                `段位看积分：赢一场 +${WIN_POINTS}，输一场 −${LOSS_POINTS}，但扣到 0 就打住，不会变负。赢了积分比自己高的一队算爆冷，那一场拿 ${WIN_POINTS * UPSET_MULTIPLIER} 分。算的是跨场馆的整体水平，不会因为切换场馆而变。`,
+                `Rank follows points: +${WIN_POINTS} a win, −${LOSS_POINTS} a loss, floored at 0 so it never goes negative. Beating a higher-points pair is an upset and pays ${WIN_POINTS * UPSET_MULTIPLIER}. Points reflect your overall level across every venue, so switching venue does not change them.`,
               )}
               {!session && (
                 <>
@@ -357,7 +357,7 @@ export function Leaderboard({ sessionId, venue }: Scope) {
             }}
           />
           <PickRow
-            label="MMR"
+            label={t('积分', 'Points')}
             meta={t('整体水平，不随场馆和周期变', 'Overall level — same across venues and periods')}
             active={sortBy === 'mmr'}
             onClick={() => {

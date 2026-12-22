@@ -632,7 +632,7 @@ export function SessionSetup() {
             {format === 'rotation' &&
               t('开局就把整份赛程排好，每人场数均等、搭档尽量不重复，打完自动结算。', 'The whole schedule is drawn up front — equal matches each, partners rarely repeat, results settle automatically.')}
             {format === 'friendly' &&
-              t('两个俱乐部对打：每一场都是主队 vs 客队，客队球员只在这场输名字，不进球员名单。成绩单独记，不算进 MMR 和累计排行榜。', 'Two clubs play each other. Every match is home vs away; away players are typed in for this session only and never join your roster. Results are kept separately and do not count towards MMR or the all-time leaderboard.')}
+              t('两个俱乐部对打：每一场都是主队 vs 客队，客队球员只在这场输名字，不进球员名单。成绩单独记，不算进积分和累计排行榜。', 'Two clubs play each other. Every match is home vs away; away players are typed in for this session only and never join your roster. Results are kept separately and do not count towards points or the all-time leaderboard.')}
           </p>
 
           {format === 'friendly' && (
