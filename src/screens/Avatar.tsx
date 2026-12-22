@@ -37,6 +37,7 @@ import {
   itemName,
   PET_LEVELS,
   UPSET_MULTIPLIER,
+  levelName,
   progressOf,
   shopFor,
   SKIN_TONES,
@@ -140,7 +141,7 @@ export function Avatar({ playerId }: { playerId: string }) {
               {hasDressUp
                 ? t(`每赢一场得 ${WIN_COINS} 金币，买了上衣球鞋球拍就穿上身；段位越高，能买的越好`, `Every win earns ${WIN_COINS} coins. Buy a top, shoes or a racket and they go straight on. The higher your rank, the better the gear.`)
                 : hasArt
-                  ? t(`赢球涨 MMR，段位一升角色形象就跟着换，一共 ${STAGES.length} 个阶段`, `Winning raises MMR and the character changes with every rank — ${STAGES.length} stages in all`)
+                  ? t(`赢球涨积分，段位一升角色形象就跟着换，一共 ${STAGES.length} 个阶段`, `Winning raises points and the character changes with every rank — ${STAGES.length} stages in all`)
                   : t(`每赢一场比赛得 ${WIN_COINS} 金币，用金币买发型、战服和武器`, `Every win earns ${WIN_COINS} coins to spend on hair, kit and rackets`)}
             </p>
           </Card>
@@ -198,8 +199,8 @@ export function Avatar({ playerId }: { playerId: string }) {
       <TopBar
         title={t(`${player.name} 的角色`, `${player.name}'s character`)}
         subtitle={t(
-          `${level.display}${level.star !== null ? ` ${level.star}★` : ''} · 金币 ${balance}`,
-          `${level.display}${level.star !== null ? ` ${level.star}★` : ''} · ${balance} coins`,
+          `${levelName(level, true)}${level.star !== null ? ` ${level.star}★` : ''} · 金币 ${balance}`,
+          `${levelName(level, false)}${level.star !== null ? ` ${level.star}★` : ''} · ${balance} coins`,
         )}
         onBack={back}
       />
@@ -229,7 +230,7 @@ export function Avatar({ playerId }: { playerId: string }) {
               </p>
               <p className="mt-0.5 text-xs text-ink-500">
                 {upcoming
-                  ? t(`还差 ${PET_LEVELS[upcoming.minTier].min - mmr} 分升 ${stageName(upcoming)}`, `${PET_LEVELS[upcoming.minTier].min - mmr} MMR to reach ${upcoming.en}`)
+                  ? t(`还差 ${PET_LEVELS[upcoming.minTier].min - mmr} 分升 ${stageName(upcoming)}`, `${PET_LEVELS[upcoming.minTier].min - mmr} points to reach ${upcoming.en}`)
                   : t('已经是最高形象，无可匹敌的王者', 'Top form reached — untouchable')}
               </p>
             </div>
@@ -267,7 +268,7 @@ export function Avatar({ playerId }: { playerId: string }) {
             <RankMedal level={level} className="size-20 shrink-0" />
             <div className="min-w-0 flex-1">
               <p className="text-xl font-bold" style={{ color: level.tier.color }}>
-                {level.display}
+                {levelName(level)}
                 {level.star !== null && (
                   <span className="ml-1.5 text-base">{level.star}★</span>
                 )}
@@ -277,10 +278,10 @@ export function Avatar({ playerId }: { playerId: string }) {
                 <p className="text-sm text-ink-500">{level.tier.label[0]}</p>
               )}
               <p className="tnum mt-1 text-xs text-ink-500">
-                MMR {mmr}
+                {t('积分', 'Points')} {mmr}
                 {level.next
-                  ? t(` · 还差 ${level.toNext} 分升 ${level.next.name}`, ` · ${level.toNext} to ${level.next.name}`)
-                  : t(` · 还差 ${level.toNext} 分升 ${level.tier.name} ${(level.immortalRank ?? 0) + 1}`, ` · ${level.toNext} to ${level.tier.name} ${(level.immortalRank ?? 0) + 1}`)}
+                  ? t(` · 还差 ${level.toNext} 分升${level.next.label[0]}`, ` · ${level.toNext} to ${level.next.name}`)
+                  : t(` · 还差 ${level.toNext} 分升${level.tier.label[0]} ${(level.immortalRank ?? 0) + 1}`, ` · ${level.toNext} to ${level.tier.name} ${(level.immortalRank ?? 0) + 1}`)}
               </p>
             </div>
           </div>
@@ -328,8 +329,8 @@ export function Avatar({ playerId }: { playerId: string }) {
 
           <p className="text-xs leading-relaxed text-ink-500">
             {t(
-              `MMR：赢一场 +${WIN_POINTS}，输一场 −${LOSS_POINTS}，扣到 0 就打住、不会变负。赢了 MMR 比自己高的一队算爆冷，那一场拿 ${WIN_POINTS * UPSET_MULTIPLIER} 分。每段 5 颗星，星满升段；打到最高段之后每 ${IMMORTAL_STEP} 分加一级。买装备用的是金币，赢一场 +${WIN_COINS}，输了不扣 —— 除非那一场加了注，那是自己点头换来的。段位会掉，家当不会平白被没收。`,
-              `MMR: +${WIN_POINTS} a win, −${LOSS_POINTS} a loss, floored at 0 so it never goes negative. Beating a higher-MMR pair is an upset and pays ${WIN_POINTS * UPSET_MULTIPLIER}. Five stars per rank; past the top rank you gain a level every ${IMMORTAL_STEP}. Gear is bought with coins: +${WIN_COINS} a win, and a loss costs nothing unless you staked that match. Your rank can drop, but your wardrobe is never taken from you.`,
+              `积分：赢一场 +${WIN_POINTS}，输一场 −${LOSS_POINTS}，扣到 0 就打住、不会变负。赢了积分比自己高的一队算爆冷，那一场拿 ${WIN_POINTS * UPSET_MULTIPLIER} 分。每段 5 颗星，星满升段；打到最高段之后每 ${IMMORTAL_STEP} 分加一级。买装备用的是金币，赢一场 +${WIN_COINS}，输了不扣 —— 除非那一场加了注，那是自己点头换来的。段位会掉，家当不会平白被没收。`,
+              `Points: +${WIN_POINTS} a win, −${LOSS_POINTS} a loss, floored at 0 so it never goes negative. Beating a higher-points pair is an upset and pays ${WIN_POINTS * UPSET_MULTIPLIER}. Five stars per rank; past the top rank you gain a level every ${IMMORTAL_STEP}. Gear is bought with coins: +${WIN_COINS} a win, and a loss costs nothing unless you staked that match. Your rank can drop, but your wardrobe is never taken from you.`,
             )}
           </p>
         </Card>
@@ -557,7 +558,7 @@ function ShopPanel({
                         </p>
                         {block === 'level' && (
                           <p className="text-xs text-ink-500">
-                            {pick(`MMR 不够，到 ${need.min}（${need.name}）才能买，现在 `, `Needs ${need.min} MMR (${need.name}) — you have `)}
+                            {pick(`积分不够，到 ${need.min}（${need.name}）才能买，现在 `, `Needs ${need.min} points (${need.name}) — you have `)}
                             {progress.mmr}
                           </p>
                         )}
@@ -590,8 +591,8 @@ function ShopPanel({
 
       <p className="pb-4 text-xs leading-relaxed text-ink-500">
         {pick(
-          `价格看金币（赢一场 +${WIN_COINS}，输球不扣，只有加注那几场输了才扣），门槛看 MMR（赢一场 +${WIN_POINTS}，输一场 −${LOSS_POINTS}）。现在 ${progress.level.display}，MMR ${progress.mmr}，金币 ${balance}。两个数都是从比赛记录实时算的 —— 改了战绩会跟着一起变。`,
-          `Prices are in coins (+${WIN_COINS} a win; a loss costs nothing unless you staked the match); the rank gate is MMR (+${WIN_POINTS} a win, −${LOSS_POINTS} a loss). You are ${progress.level.display}, MMR ${progress.mmr}, ${balance} coins. Both are worked out live from the match records — change a result and they change too.`,
+          `价格看金币（赢一场 +${WIN_COINS}，输球不扣，只有加注那几场输了才扣），门槛看积分（赢一场 +${WIN_POINTS}，输一场 −${LOSS_POINTS}）。现在 ${levelName(progress.level, true)}，积分 ${progress.mmr}，金币 ${balance}。两个数都是从比赛记录实时算的 —— 改了战绩会跟着一起变。`,
+          `Prices are in coins (+${WIN_COINS} a win; a loss costs nothing unless you staked the match); the rank gate is points (+${WIN_POINTS} a win, −${LOSS_POINTS} a loss). You are ${levelName(progress.level, false)}, points ${progress.mmr}, ${balance} coins. Both are worked out live from the match records — change a result and they change too.`,
         )}
       </p>
     </>

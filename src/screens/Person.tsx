@@ -240,7 +240,7 @@ export function Person({ uid, hint }: { uid: string; hint?: string }) {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <RankChip level={progress.level} />
-                  <span className="tnum text-ink-500 text-caption">MMR {progress.mmr}</span>
+                  <span className="tnum text-ink-500 text-caption">{t('积分', 'Points')} {progress.mmr}</span>
                 </div>
                 <p className="tnum text-ink-500 mt-1 text-caption">
                   {t(
@@ -271,14 +271,14 @@ export function Person({ uid, hint }: { uid: string; hint?: string }) {
                 也是这个样子。说一句确定的，比说一句听起来更确定的好。
               */}
               {t(
-                '他没在你这个球群里打过球（多半是你们不在同一个群）。段位、MMR 和比赛记录只在球群里面看得到 —— 它们属于那个群，不属于一个人。',
-                'They have no record in your club — most likely you share no club. Rank, MMR and match history only exist inside a club: they belong to the club, not to a person.',
+                '他没在你这个球群里打过球（多半是你们不在同一个群）。段位、积分和比赛记录只在球群里面看得到 —— 它们属于那个群，不属于一个人。',
+                'They have no record in your club — most likely you share no club. Rank, points and match history only exist inside a club: they belong to the club, not to a person.',
               )}
             </p>
             <p className="text-ink-500 mt-2 text-caption">
               {t(
-                '想看的话，去「排名 → 全国」那一栏：在那儿上榜的人，自己报的 MMR 和胜负是公开的。',
-                'For a cross-club number, see Rankings → Malaysia: people who opt in publish their own MMR and win-loss there.',
+                '想看的话，去「排名 → 全国」那一栏：在那儿上榜的人，自己报的积分和胜负是公开的。',
+                'For a cross-club number, see Rankings → Malaysia: people who opt in publish their own points and win-loss there.',
               )}
             </p>
           </Card>

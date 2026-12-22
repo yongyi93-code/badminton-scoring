@@ -49,11 +49,11 @@ describe('文案表不能在模块加载时就把语言定死', () => {
     }
   })
 
-  it('段位：中文界面「Herald 先锋」，英文界面只留 Herald', () => {
+  it('段位：中文界面写中文叫法，英文界面写英文', () => {
     const { zh, en } = bilingual(() => tierName(PET_LEVELS[0]))
-    expect(zh).toBe('Herald 先锋')
-    expect(en).toBe('Herald')
-    // 英文名和中文叫法同字的时候，不能拼成 Herald Herald
+    expect(zh).toBe('新手')
+    expect(en).toBe('Newbie')
+    // 英文界面里只出现英文名，不会拼成「Newbie Newbie」
     for (const tier of PET_LEVELS) {
       setLang('en')
       expect(tierName(tier)).toBe(tier.name)

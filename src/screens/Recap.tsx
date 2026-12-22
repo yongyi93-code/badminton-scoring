@@ -191,7 +191,7 @@ export function Recap({ playerId }: { playerId: string }) {
                   `${recap.pointsFor} for · ${recap.pointsAgainst} against`,
                 )}
               </span>
-              <span className={cx('font-semibold')}>MMR {signed(recap.mmrDelta)}</span>
+              <span className={cx('font-semibold')}>{t('积分', 'Points')} {signed(recap.mmrDelta)}</span>
             </div>
 
             {highlights.length > 0 && (

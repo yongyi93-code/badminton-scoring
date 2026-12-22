@@ -1,5 +1,5 @@
 import { pick } from './i18n'
-import { progressByPlayer } from './avatar'
+import { levelName, progressByPlayer } from './avatar'
 import {
   chronological,
   computeStats,
@@ -126,8 +126,8 @@ export function buildFeed(
           而且冠绝那几级带着编号（Immortal 3），不能拿 tierName 替。
         */
         text: pick(
-          `${name} 升到 ${now.level.tier.label[0]} ${now.level.display} 了`,
-          `${name} climbed to ${now.level.display}`,
+          `${name} 升到 ${levelName(now.level, true)} 了`,
+          `${name} climbed to ${levelName(now.level, false)}`,
         ),
         weight: 1000 + now.level.index,
         link: { kind: 'player', playerId: id },

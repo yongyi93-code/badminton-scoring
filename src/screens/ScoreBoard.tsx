@@ -890,8 +890,8 @@ export function ScoreBoard({ matchId }: { matchId: string }) {
               </p>
               <p className="text-ink-500 mt-1 text-caption">
                 {t(
-                  `赢的一方 MMR 和金币都双倍，输的一方扣 ${LOSS_POINTS * STAKE_MULTIPLIER} 分、${STAKE_COIN_LOSS} 金币。场上每个人要在自己手机上点确认 —— 不愿意的不点就是了。`,
-                  `Winners get double MMR and coins; losers drop ${LOSS_POINTS * STAKE_MULTIPLIER} MMR and ${STAKE_COIN_LOSS} coins. Everyone on court confirms on their own phone — anyone can decline.`,
+                  `赢的一方积分和金币都双倍，输的一方扣 ${LOSS_POINTS * STAKE_MULTIPLIER} 分、${STAKE_COIN_LOSS} 金币。场上每个人要在自己手机上点确认 —— 不愿意的不点就是了。`,
+                  `Winners get double points and coins; losers drop ${LOSS_POINTS * STAKE_MULTIPLIER} points and ${STAKE_COIN_LOSS} coins. Everyone on court confirms on their own phone — anyone can decline.`,
                 )}
               </p>
               {stakeOpen && (

@@ -908,7 +908,7 @@ export function Me() {
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                       <RankChip level={progress.level} onDark />
                       <span className="tnum rounded-full bg-white/16 px-2 py-0.5 text-xs">
-                        MMR {progress.mmr}
+                        {t('积分', 'Points')} {progress.mmr}
                       </span>
                       {streak && (
                         <span className="rounded-full bg-white/16 px-2 py-0.5 text-xs">

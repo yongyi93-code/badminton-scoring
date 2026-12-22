@@ -4,7 +4,7 @@ import { Avatar, TitleTag } from './PlayerBits'
 import { Pill, cx } from './ui'
 import { percent, signed, streakLabel } from '@/lib/format'
 import { RankMedal } from './RankMedal'
-import type { AvatarProfile, LevelInfo, Progress } from '@/lib/avatar'
+import { levelName, type AvatarProfile, type LevelInfo, type Progress } from '@/lib/avatar'
 
 const medal = (rank: number) =>
   rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : null
@@ -71,11 +71,11 @@ export function RankRow({
         {level && (
           <span className="flex items-baseline gap-1.5 text-xs">
             <span className="font-semibold" style={{ color: level.tier.color }}>
-              {level.display}
+              {levelName(level)}
               {level.star !== null && ` ${level.star}★`}
             </span>
             {mmr !== undefined && (
-              <span className="tnum text-ink-500">MMR {mmr}</span>
+              <span className="tnum text-ink-500">{pick('积分', 'Points')} {mmr}</span>
             )}
           </span>
         )}

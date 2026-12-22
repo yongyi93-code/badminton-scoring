@@ -261,7 +261,7 @@ export const retireOldGear = (a: AvatarProfile): AvatarProfile => {
  * ------------------------------------------------------------------ */
 
 export type LevelTier = {
-  /** 英文段位名，和 Dota 一致 */
+  /** 英文段位名（英文界面显示它；也当 key 用，别和别的段位重名） */
   name: string
   /** [中文叫法, English]。英文那格和 name 相同，见 tierName */
   label: [string, string]
@@ -271,13 +271,25 @@ export type LevelTier = {
 }
 
 /**
- * 段位怎么写出来。
+ * 段位怎么写出来：中文界面写中文，英文界面写英文。
  *
- * 中文界面是「Herald 先锋」—— 英文名是叫法，中文是解释，两个都要。
- * 英文界面里两格是同一个词，再拼一次就成了「Herald Herald」，所以只留一个。
+ * 原来中文界面写「Herald 先锋」—— 那是照搬游戏段位时的写法，
+ * 英文才是正名、中文是解释。改成羽球的水平叫法之后，「中级」本身
+ * 就是球友嘴里的说法，不需要再配一个英文。
  */
-export const tierName = (tier: LevelTier) =>
-  pick(`${tier.name} ${tier.label[0]}`, tier.name)
+export const tierName = (tier: LevelTier) => pick(tier.label[0], tier.name)
+
+/**
+ * 一个人的段位全名：到了顶级再带上编号（国手级 3）。
+ *
+ * 显示用这个，不用 LevelInfo.display —— display 是算段位时就定下的英文，
+ * 切了语言也不会变。
+ */
+export const levelName = (level: LevelInfo, zh?: boolean) => {
+  const base =
+    zh === undefined ? tierName(level.tier) : zh ? level.tier.label[0] : level.tier.name
+  return level.immortalRank ? `${base} ${level.immortalRank}` : base
+}
 
 /** 每个段位内部分几颗星 */
 export const STARS_PER_TIER = 5
@@ -286,7 +298,13 @@ export const STARS_PER_TIER = 5
 export const IMMORTAL_STEP = 100
 
 /**
- * 段位照搬 Dota 那一套八段，一段不少。
+ * 八个段位，用羽球圈约球时本来就在用的水平叫法：
+ * 新手 → 初级 → 初中级（Low-Inter）→ 中级 → 中高级（High-Inter）→ 高级
+ * → 州队级 → 国手级。原来照搬的是游戏的段位名（Herald、Archon……），
+ * 打游戏的人懂，打球的人看不懂「统帅」是什么水平。
+ *
+ * 注意它是**按 App 里的输赢**算的，不是真正的球技鉴定 —— 界面上
+ * 说段位的地方要带一句「按战绩算」，免得一个总跟强手打的人被叫成初级。
  *
  * 门槛看 MMR：赢一场 +10（爆冷 +20），输一场 −10 但扣到 0 就打住。
  * 顺风局大致换算成净胜场：卫士 +5、中军 +10、统帅 +15、传奇 +30、
@@ -302,14 +320,14 @@ export const IMMORTAL_STEP = 100
  * 所以改这张表会把所有人的段位一起重算，不会留下「老数据按老规则」的烂账。
  */
 export const PET_LEVELS: LevelTier[] = [
-  { name: 'Herald', label: ['先锋', 'Herald'], min: 0, color: '#8fa07d' },
-  { name: 'Guardian', label: ['卫士', 'Guardian'], min: 50, color: '#9fb0bf' },
-  { name: 'Crusader', label: ['中军', 'Crusader'], min: 100, color: '#5fb8a8' },
-  { name: 'Archon', label: ['统帅', 'Archon'], min: 150, color: '#7fc47f' },
-  { name: 'Legend', label: ['传奇', 'Legend'], min: 300, color: '#e3b344' },
-  { name: 'Ancient', label: ['万古', 'Ancient'], min: 400, color: '#b98cd8' },
-  { name: 'Divine', label: ['超凡', 'Divine'], min: 500, color: '#7fb3ff' },
-  { name: 'Immortal', label: ['冠绝', 'Immortal'], min: 700, color: '#ff8a3d' },
+  { name: 'Newbie', label: ['新手', 'Newbie'], min: 0, color: '#8fa07d' },
+  { name: 'Beginner', label: ['初级', 'Beginner'], min: 50, color: '#9fb0bf' },
+  { name: 'Low-Inter', label: ['初中级', 'Low-Inter'], min: 100, color: '#5fb8a8' },
+  { name: 'Intermediate', label: ['中级', 'Intermediate'], min: 150, color: '#7fc47f' },
+  { name: 'High-Inter', label: ['中高级', 'High-Inter'], min: 300, color: '#e3b344' },
+  { name: 'Advanced', label: ['高级', 'Advanced'], min: 400, color: '#b98cd8' },
+  { name: 'State Level', label: ['州队级', 'State Level'], min: 500, color: '#7fb3ff' },
+  { name: 'National Level', label: ['国手级', 'National Level'], min: 700, color: '#ff8a3d' },
 ]
 
 export type LevelInfo = {

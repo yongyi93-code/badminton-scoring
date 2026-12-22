@@ -199,8 +199,8 @@ export function pairingNotes(
   const gap = Math.round(Math.abs(avg(teamA) - avg(teamB)))
   notes.push(
     gap === 0
-      ? pick('两队平均 MMR 一样', 'Both sides average the same MMR')
-      : pick(`两队平均 MMR 差 ${gap}`, `${gap} MMR between the sides`),
+      ? pick('两队平均积分一样', 'Both sides average the same points')
+      : pick(`两队平均积分差 ${gap}`, `${gap} points between the sides`),
   )
 
   // 歇得最久的那个人。他上场是这一场存在的主要理由

@@ -106,7 +106,7 @@ describe('MMR 与金币', () => {
     expect(p.mmr).toBe(0)
     // 金币一分没赚，但也没被扣成负的
     expect(p.coins).toBe(0)
-    expect(p.level.tier.name).toBe('Herald')
+    expect(p.level.tier.name).toBe('Newbie')
   })
 
   it('先输光再赢，赢的分从 0 起算，不用先还债', () => {
@@ -216,14 +216,14 @@ describe('段位', () => {
 
   it('当前这一版的门槛', () => {
     expect(PET_LEVELS.map((t) => [t.name, t.min])).toEqual([
-      ['Herald', 0],
-      ['Guardian', 50],
-      ['Crusader', 100],
-      ['Archon', 150],
-      ['Legend', 300],
-      ['Ancient', 400],
-      ['Divine', 500],
-      ['Immortal', 700],
+      ['Newbie', 0],
+      ['Beginner', 50],
+      ['Low-Inter', 100],
+      ['Intermediate', 150],
+      ['High-Inter', 300],
+      ['Advanced', 400],
+      ['State Level', 500],
+      ['National Level', 700],
     ])
   })
 
@@ -283,16 +283,16 @@ describe('段位', () => {
   it('冠绝之上按编号继续往上，不封顶', () => {
     const top = PET_LEVELS[PET_LEVELS.length - 1].min
     const base = levelOf(top)
-    expect(base.tier.name).toBe('Immortal')
-    expect(base.display).toBe('Immortal') // 刚进冠绝不带编号
+    expect(base.tier.name).toBe('National Level')
+    expect(base.display).toBe('National Level') // 刚进冠绝不带编号
     expect(base.immortalRank).toBe(0)
     expect(base.star).toBe(null)
     expect(base.next).toBe(null)
     expect(base.toNext).toBe(IMMORTAL_STEP)
 
-    expect(levelOf(top + IMMORTAL_STEP).display).toBe('Immortal 1')
-    expect(levelOf(top + IMMORTAL_STEP * 2).display).toBe('Immortal 2')
-    expect(levelOf(top + IMMORTAL_STEP * 2 - 1).display).toBe('Immortal 1')
+    expect(levelOf(top + IMMORTAL_STEP).display).toBe('National Level 1')
+    expect(levelOf(top + IMMORTAL_STEP * 2).display).toBe('National Level 2')
+    expect(levelOf(top + IMMORTAL_STEP * 2 - 1).display).toBe('National Level 1')
     // 分再高也有下一级，永远不会「到顶」
     expect(levelOf(99999).immortalRank).toBeGreaterThan(0)
     expect(levelOf(99999).toNext).toBeGreaterThan(0)
@@ -313,7 +313,7 @@ describe('段位', () => {
   })
 
   it('MMR 为负时按 0 处理，落在最低段', () => {
-    expect(levelOf(-50).tier.name).toBe('Herald')
+    expect(levelOf(-50).tier.name).toBe('Newbie')
     expect(levelOf(-50).star).toBe(1)
     expect(levelOf(-500).progress).toBeGreaterThanOrEqual(0)
   })

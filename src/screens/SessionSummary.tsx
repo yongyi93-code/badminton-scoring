@@ -550,8 +550,8 @@ export function SessionSummary({ sessionId }: { sessionId: string }) {
                 </p>
                 <p className="mt-2 text-center text-xs text-ink-500">
                   {t(
-                    '友谊赛成绩单独记，不算进 MMR、段位和累计排行榜',
-                    'Club matches are kept separate — no MMR, tier or all-time leaderboard',
+                    '友谊赛成绩单独记，不算进积分、段位和累计排行榜',
+                    'Club matches are kept separate — no points, tier or all-time leaderboard',
                   )}
                 </p>
               </Card>
