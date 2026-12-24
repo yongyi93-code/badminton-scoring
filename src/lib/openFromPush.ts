@@ -32,6 +32,18 @@ export function routeForHash(hash: string): 'friends' | 'reports' | 'feedback' |
 }
 
 /**
+ * 隐私政策 / 服务条款的公开网址：rallybadminton.com/#privacy、#terms。
+ *
+ * Google 登录要求在它的后台填这两个网址（Branding 页），而 App 的界面栈
+ * 在内存里、没有地址 —— 所以认这两个 hash，打开就落在那一页，没登录也看得到。
+ * 要整段完全相等才认：别的回调（#access_token=…）里可能碰巧带着这几个字母。
+ */
+export function legalTabForHash(hash: string): 'privacy' | 'terms' | null {
+  const h = hash.replace(/^#\/?/, '').toLowerCase()
+  return h === 'privacy' ? 'privacy' : h === 'terms' ? 'terms' : null
+}
+
+/**
  * 把地址栏那截 #friends 抹掉。
  *
  * 不抹的话刷新一次又跳一次好友页 —— 人明明在记分，刷新之后
@@ -54,9 +66,13 @@ export function useOpenFromPush(): void {
   useEffect(() => {
     /* 冷启动：地址里带着就跳一次，然后把它抹掉 */
     const first = routeForHash(window.location.hash)
+    const legal = legalTabForHash(window.location.hash)
     if (first) {
       push({ name: first })
       scrubHash()
+    } else if (legal) {
+      /* 不抹 hash：这是一个可以分享、可以收藏的公开网址 */
+      push({ name: 'legal', tab: legal })
     }
 
     /* 已经开着：Service Worker 喊一声，这里接住 */

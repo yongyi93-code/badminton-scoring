@@ -80,6 +80,7 @@ export const PRIVACY: Doc = {
       enTitle: 'What is collected',
       zh: [
         '**账号**：邮箱和密码。密码由 Supabase 的认证服务处理，我们这边看不到明文。',
+        '**用 Google / Apple 登录的话**：从他们那里拿到你的邮箱和名字（Apple 可以选择隐藏邮箱，那时拿到的是 Apple 转发用的地址），只用来认出你是谁。拿不到、也不会要你的 Google / Apple 密码。',
         '**球员资料**：你填的名字、性别（用来排混双）、你挑的角色形象和买的装备。',
         '**打球记录**：每一场的比分、时间、参与的人、球馆名字、AA 分摊的费用。由此算出来的积分、段位、金币。',
         '**球馆位置**：你在 App 里给球馆定过位的话，存的是经纬度。没定位就没有。',
@@ -90,6 +91,7 @@ export const PRIVACY: Doc = {
       ],
       en: [
         '**Account**: email and password. Passwords are handled by Supabase Auth — we never see them in plain text.',
+        '**If you sign in with Google or Apple**: we receive your email and name from them (Apple lets you hide your email, in which case we get Apple’s relay address), used only to recognise you. We never see your Google or Apple password.',
         '**Player profile**: the name you enter, gender (used to arrange mixed doubles), your chosen character and the gear you buy.',
         '**Play record**: every match score, time, who played, the venue name, and the shared court fee. Plus the points, tier and coins derived from them.',
         '**Venue location**: latitude and longitude, only if you pin a venue on the map. Nothing is stored if you do not.',
@@ -172,6 +174,7 @@ export const PRIVACY: Doc = {
       enTitle: 'Where it lives, who else touches it',
       zh: [
         '**Supabase**（数据库、账号、语音文件、推送）。数据存在 Supabase 的服务器上，受他们的隐私条款约束。',
+        '**Google / Apple**（只在你选用他们登录时）：登录那一步在他们的页面上完成，受他们的隐私条款约束。',
         '**GitHub Pages**：App 本身（网页、图片）从这里下载。它看得到的只有普通网站访问日志。',
         '**推送服务**：你开了通知的话，通知要经过你手机厂商的推送服务（苹果、Google、或者浏览器厂商）。通知内容里不带私聊原文。',
         '**photon.komoot.io**：你在 App 里搜球馆地址时，**输入的那段文字**会发给这个地图服务去查坐标。发过去的只有地址文字，不带你是谁。不搜就不发。',
@@ -179,6 +182,7 @@ export const PRIVACY: Doc = {
       ],
       en: [
         '**Supabase** (database, accounts, voice files, push). Data is stored on Supabase servers under their privacy terms.',
+        '**Google / Apple** (only if you sign in with them): that step happens on their pages, under their privacy terms.',
         '**GitHub Pages**: the app itself (pages, images) is served from here. It sees only ordinary web access logs.',
         '**Push services**: if you enable notifications, they travel through your phone vendor’s push service (Apple, Google, or your browser vendor). Notification text never contains private message content.',
         '**photon.komoot.io**: when you search for a venue address, **the text you typed** is sent to this map service to look up coordinates. Only that text is sent, with nothing identifying you. If you do not search, nothing is sent.',

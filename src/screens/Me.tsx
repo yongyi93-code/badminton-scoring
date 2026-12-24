@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { avatarOf, playerMap, useApp } from '@/store/useApp'
 import type { Gender } from '@/types'
 import { useNav } from '@/store/useNav'
+import { availableProviders, inAppBrowser, signInWith, type Provider } from '@/lib/oauth'
 import { socialBadge, useSocial } from '@/store/useSocial'
 import {
   Body,
@@ -133,6 +134,22 @@ function AuthSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /* 后台开了哪些一键登录（Google / Apple）。没开的不显示按钮，见 lib/oauth.ts */
+  const [providers, setProviders] = useState<Provider[]>([])
+  useEffect(() => {
+    if (open) void availableProviders().then(setProviders)
+  }, [open])
+  const embedded = typeof navigator !== 'undefined' && inAppBrowser(navigator.userAgent)
+  const oauth = async (p: Provider) => {
+    setBusy(true)
+    setError(null)
+    const r = await signInWith(p)
+    /* 成功就已经跳走了；回到这里只可能是出错 */
+    if (!r.ok) {
+      setBusy(false)
+      setError(r.error)
+    }
+  }
 
   const submit = async () => {
     setBusy(true)
@@ -257,6 +274,49 @@ function AuthSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
       }
     >
       <div className="space-y-4">
+        {/* ------------------------------------------------------------ *
+          一键登录。摆在最上面：按一下就进来，不用注册、不用记密码，
+          是绝大多数人最想走的那条路。只显示后台开了的那几个。
+        * ------------------------------------------------------------ */}
+        {providers.length > 0 && mode !== 'forgot' && !parked && (
+          <div className="space-y-2">
+            {embedded && (
+              <p className="text-warning-600 text-caption">
+                {t(
+                  '你是从 WhatsApp / Facebook 这类 App 里打开的，Google 不让在这里登录。点右上角「⋯」→「在浏览器中打开」，再按一次。',
+                  'You opened this inside an app like WhatsApp or Facebook, where Google blocks sign-in. Tap “⋯” → “Open in browser”, then try again.',
+                )}
+              </p>
+            )}
+            {providers.includes('google') && (
+              <Button block size="lg" variant="soft" disabled={busy} onClick={() => void oauth('google')}>
+                <span className="flex items-center justify-center gap-2.5">
+                  <svg viewBox="0 0 48 48" className="size-5" aria-hidden>
+                    <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" />
+                    <path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+                    <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+                    <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" />
+                  </svg>
+                  {t('用 Google 继续', 'Continue with Google')}
+                </span>
+              </Button>
+            )}
+            {providers.includes('apple') && (
+              <Button block size="lg" variant="soft" disabled={busy} onClick={() => void oauth('apple')}>
+                <span className="flex items-center justify-center gap-2.5">
+                  <svg viewBox="0 0 24 24" className="size-5" fill="currentColor" aria-hidden>
+                    <path d="M16.37 12.6c-.02-2.33 1.9-3.45 1.99-3.5-1.08-1.58-2.77-1.8-3.37-1.82-1.43-.15-2.8.84-3.53.84-.73 0-1.85-.82-3.04-.8-1.56.02-3 .91-3.81 2.31-1.62 2.82-.42 6.99 1.17 9.28.77 1.12 1.7 2.38 2.9 2.33 1.17-.05 1.61-.75 3.02-.75 1.41 0 1.8.75 3.04.73 1.26-.02 2.05-1.14 2.82-2.27.89-1.3 1.25-2.56 1.27-2.62-.03-.01-2.44-.94-2.46-3.73zM14.06 5.75c.64-.78 1.08-1.86.96-2.94-.93.04-2.05.62-2.71 1.39-.6.69-1.12 1.79-.98 2.85 1.03.08 2.09-.53 2.73-1.3z" />
+                  </svg>
+                  {t('用 Apple 继续', 'Continue with Apple')}
+                </span>
+              </Button>
+            )}
+            <p className="text-ink-500 text-center text-caption">
+              {t('一键登录，不用注册。或者用下面的方式：', 'One tap, no sign-up. Or use one of these:')}
+            </p>
+          </div>
+        )}
+
         {/* ------------------------------------------------------------ *
           手机号 / 邮箱。
 
