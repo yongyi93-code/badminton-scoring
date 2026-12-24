@@ -28,7 +28,7 @@
  *
  * 界面上会显示它 —— 一份不写日期的政策没法判断「我同意的是哪一版」。
  */
-export const LEGAL_UPDATED = '2026-09-16'
+export const LEGAL_UPDATED = '2026-12-24'
 
 /**
  * 隐私方面的联系方式。
