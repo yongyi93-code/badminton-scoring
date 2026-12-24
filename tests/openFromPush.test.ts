@@ -43,3 +43,13 @@ describe('点通知之后落在哪一屏', () => {
     expect(routeForHash('#board/abc')).toBeNull()
   })
 })
+
+describe('隐私政策 / 服务条款的公开网址', () => {
+  it('#privacy、#terms 落在对应那一页；别的 hash 不认', async () => {
+    const { legalTabForHash } = await import('@/lib/openFromPush')
+    expect(legalTabForHash('#privacy')).toBe('privacy')
+    expect(legalTabForHash('#/terms')).toBe('terms')
+    expect(legalTabForHash('#access_token=x&terms=1')).toBeNull()
+    expect(legalTabForHash('')).toBeNull()
+  })
+})
